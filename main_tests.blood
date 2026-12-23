@@ -1,0 +1,42 @@
+namespace maw
+
+priv fn write_lines(path: str, rows: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = std.bytes.Bytes.new()
+    for i in 0..rows { body.push_str("line $i\n") }
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move body))?
+}
+
+priv fn cut_to(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, len)?
+}
+
+test "a mapped file that shrinks is opened again before it is read" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("mawshrink")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("open.txt")?
+        write_lines(path, 8000)?
+        let held = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+        let was = held.len()
+        assert was > 4096
+        assert !shrunk(path, was)
+        let doc = Doc.open(move held, "open.txt", .Text)
+        defer Doc.close(move doc)
+        while !doc.rows.is_done() { doc.rows.scan(doc.map.view_of(), 8) }
+        cut_to(path, 20)?
+        assert shrunk(path, doc.map.len())
+        assert stamp(path).0 == 20
+        let next = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+        let old = std.mem.replace(mut doc, Doc.open(move next, "open.txt", .Text))
+        Doc.close(move old)
+        assert doc.map.len() == 20
+        assert !shrunk(path, doc.map.len())
+        while !doc.rows.is_done() { doc.work() }
+        let app = App { kind: .Text, w: 800.0, h: 600.0 }
+        doc.fill(mut app)
+        assert doc.rows.count(doc.map.view_of()) > 0
+        assert app.lines.len() > 0
+    }
+}
