@@ -1,0 +1,48 @@
+namespace maw
+
+test "an empty shelf is idle" {
+    let s = Shelf {}
+    assert !s.is_busy()
+}
+
+test "a shelf is busy while a print is still drawing" {
+    let s = Shelf {}
+    s.prints.push(Print { doc: 0, page: 0, wide: 100, job: 3, image: .None, used: 0 })
+    assert s.is_busy()
+    s.prints[0].job = 0
+    assert !s.is_busy()
+}
+
+test "a shelf is busy while a PDF search is waiting" {
+    let s = Shelf { waiting: true }
+    assert s.is_busy()
+    s.waiting = false
+    assert !s.is_busy()
+}
+
+test "a finished print with no job does not keep the shelf busy" {
+    let s = Shelf {}
+    s.prints.push(Print { doc: 0, page: 0, wide: 80, job: 0, image: .None, used: 1 })
+    s.prints.push(Print { doc: 1, page: 2, wide: 80, job: 0, image: .None, used: 2 })
+    assert !s.is_busy()
+}
+
+test "inside fits a picture in the middle of a box" {
+    let wide = inside(100.0, 100.0, 50.0, 25.0)
+    assert wide.x == 0.0
+    assert wide.y == 25.0
+    assert wide.w == 100.0
+    assert wide.h == 50.0
+
+    let tall = inside(100.0, 100.0, 25.0, 50.0)
+    assert tall.x == 25.0
+    assert tall.y == 0.0
+    assert tall.w == 50.0
+    assert tall.h == 100.0
+
+    let same = inside(80.0, 40.0, 80.0, 40.0)
+    assert same.x == 0.0
+    assert same.y == 0.0
+    assert same.w == 80.0
+    assert same.h == 40.0
+}

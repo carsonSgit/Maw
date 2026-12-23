@@ -1,0 +1,138 @@
+namespace maw
+
+priv fn opened(text: str, name: str) -> Doc {
+    Doc.open(std.ReadMap.from_vec(std.bytes.of_str(text)), name, .Table)
+}
+
+test "picture endings are pictures, even in capitals" {
+    let empty: Vec<u8> = []
+    assert kind_of("shot.png", empty.view_of()) is .Some(.Picture)
+    assert kind_of("shot.PNG", empty.view_of()) is .Some(.Picture)
+    assert kind_of("photo.jpg", empty.view_of()) is .Some(.Picture)
+    assert kind_of("photo.jpeg", empty.view_of()) is .Some(.Picture)
+    assert kind_of("anim.gif", empty.view_of()) is .Some(.Picture)
+    assert kind_of("live.heic", empty.view_of()) is .Some(.Picture)
+    assert kind_of("pic.webp", empty.view_of()) is .Some(.Picture)
+    assert kind_of("scan.tiff", empty.view_of()) is .Some(.Picture)
+    assert kind_of("icon.ico", empty.view_of()) is .Some(.Picture)
+    assert kind_of("raw.dng", empty.view_of()) is .Some(.Picture)
+    assert kind_of("art.psd", empty.view_of()) is .Some(.Picture)
+    assert kind_of("notes.txt", empty.view_of()) is .Some(.Text)
+}
+
+test "a PDF header wins over a table or text ending" {
+    let pdf = std.bytes.of_str("%PDF-1.4\n")
+    assert kind_of("doc.pdf", pdf.view_of()) is .Some(.Pdf)
+    assert kind_of("sheet.csv", pdf.view_of()) is .Some(.Pdf)
+    assert kind_of("notes.txt", pdf.view_of()) is .Some(.Pdf)
+    let short = std.bytes.of_str("%PDF")
+    assert kind_of("doc.pdf", short.view_of()) is .Some(.Text)
+    let later = std.bytes.of_str("xx%PDF-1.4")
+    assert kind_of("doc.pdf", later.view_of()) is .Some(.Text)
+}
+
+test "a picture ending wins over a PDF header" {
+    let pdf = std.bytes.of_str("%PDF-1.4\n")
+    assert kind_of("cover.png", pdf.view_of()) is .Some(.Picture)
+}
+
+test "binary files are neither tables nor text" {
+    let nul = std.bytes.Bytes.new()
+    nul.push_str("hello")
+    nul.push_byte(0u8)
+    nul.push_str("world")
+    assert kind_of("notes.txt", nul.view_of()) is .None
+    assert kind_of("sheet.csv", nul.view_of()) is .None
+    let bad = std.bytes.Bytes.new()
+    bad.push_byte(255u8)
+    bad.push_byte(254u8)
+    bad.push_byte(253u8)
+    assert kind_of("notes.txt", bad.view_of()) is .None
+    let late = std.bytes.Bytes.new()
+    for _ in 0..8192u64 { late.push_byte(65u8) }
+    late.push_byte(0u8)
+    assert kind_of("notes.txt", late.view_of()) is .Some(.Text)
+}
+
+test "tables and text follow the ending" {
+    let body = std.bytes.of_str("a,b\n1,2\n")
+    assert kind_of("sheet.csv", body.view_of()) is .Some(.Table)
+    assert kind_of("sheet.CSV", body.view_of()) is .Some(.Table)
+    assert kind_of("sheet.tsv", body.view_of()) is .Some(.Table)
+    assert kind_of("sheet.tab", body.view_of()) is .Some(.Table)
+    assert kind_of("sheet.psv", body.view_of()) is .Some(.Table)
+    assert kind_of("notes.txt", body.view_of()) is .Some(.Text)
+    assert kind_of("notes.md", body.view_of()) is .Some(.Text)
+    assert kind_of("README", body.view_of()) is .Some(.Text)
+    let empty: Vec<u8> = []
+    assert kind_of("sheet.csv", empty.view_of()) is .Some(.Table)
+    assert kind_of("notes.txt", empty.view_of()) is .Some(.Text)
+}
+
+test "study picks the delimiter that appears most on the first row" {
+    let comma = opened("name,age,city\nAda,36,Lima\n", "a.csv")
+    assert comma.delim == 44u8
+    assert comma.header
+    assert comma.cols.len() == 3
+    assert comma.cols[0].name == "name"
+    assert comma.cols[1].name == "age"
+    assert comma.cols[2].name == "city"
+    Doc.close(move comma)
+
+    let tab = opened("name\tage\tcity\nAda\t36\tLima\n", "a.tsv")
+    assert tab.delim == 9u8
+    assert tab.header
+    assert tab.cols.len() == 3
+    Doc.close(move tab)
+
+    let semi = opened("name;age;city\nAda;36;Lima\n", "a.csv")
+    assert semi.delim == 59u8
+    assert semi.cols.len() == 3
+    Doc.close(move semi)
+
+    let pipe = opened("name|age|city\nAda|36|Lima\n", "a.psv")
+    assert pipe.delim == 124u8
+    assert pipe.cols.len() == 3
+    Doc.close(move pipe)
+}
+
+test "study treats a first row of names as a header" {
+    let named = opened("name,age\nAda,36\nBob,41\n", "a.csv")
+    assert named.header
+    assert named.cols[0].name == "name"
+    assert named.cols[1].name == "age"
+    assert named.cols[1].numeric
+    assert !named.cols[0].numeric
+    Doc.close(move named)
+
+    let numbers = opened("1,2,3\n4,5,6\n", "a.csv")
+    assert !numbers.header
+    assert numbers.cols[0].name == "Column 1"
+    assert numbers.cols[1].name == "Column 2"
+    assert numbers.cols[2].name == "Column 3"
+    assert numbers.cols[0].numeric
+    Doc.close(move numbers)
+
+    let blank = opened("name,\nAda,36\n", "a.csv")
+    assert !blank.header
+    assert blank.cols[0].name == "Column 1"
+    Doc.close(move blank)
+
+    let one = opened("name,age", "a.csv")
+    assert !one.header
+    assert one.cols[0].name == "Column 1"
+    Doc.close(move one)
+}
+
+test "study marks a column numeric when almost every filled cell is a number" {
+    let mostly = opened("id,note\n1,a\n2,b\n3,c\n4,d\n5,e\n6,f\n7,g\n8,h\n9,i\nx,j\n", "a.csv")
+    assert mostly.header
+    assert mostly.cols[0].numeric
+    assert !mostly.cols[1].numeric
+    Doc.close(move mostly)
+
+    let mixed = opened("id\n1\n2\n3\n4\n5\n6\n7\nx\ny\nz\n", "a.csv")
+    assert mixed.header
+    assert !mixed.cols[0].numeric
+    Doc.close(move mixed)
+}
