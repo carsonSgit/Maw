@@ -59,6 +59,25 @@ priv fn stamp(path: str) -> (u64, u64) needs { std.sys.Fs } {
     (s.len, s.modified.ns.to_u64())
 }
 
+/// True when `path` is now shorter than the `held` bytes still mapped from it.
+priv fn shrunk(path: str, held: u64) -> bool needs { std.sys.Fs } {
+    if path == "" { return false }
+    let now = stamp(path)
+    now.1 > 0 && now.0 < held
+}
+
+/// Opens the watched files again, keeping the search, scroll and sort.
+priv fn reopen(mut app: App, mut doc: Doc, mut shelf: Shelf, mut sh: ui.Window, now: ((u64, u64), (u64, u64))) needs { std.sys.Host, Mac, ui.WindowHost } {
+    let (query, top, sort, desc, other) = (app.query.clone(), app.top, app.sort, app.desc, app.other.clone())
+    load(app.path.clone(), mut app, mut doc, mut shelf, mut sh)
+    app.query = move query
+    app.top = top
+    app.sort = sort
+    app.desc = desc
+    app.fresh = true
+    if other != "" && now.1.1 > 0 { let _ = against(other, mut app, mut doc, mut shelf) }
+}
+
 priv fn resolved(path: str) -> str needs { std.sys.Host } {
     try { std.path.resolve(path)? } catch { std.sys.IoError { .. } => path.clone() }
 }
@@ -142,19 +161,15 @@ priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } 
             if args.len() > 1 && !shown { let _ = against(resolved(args[1]), mut app, mut doc, mut shelf) }
             mark = (stamp(path), stamp(app.other))
         }
-        if app.path != "" && std.sys.Clock.now() - looked > 400000000 {
-            looked = std.sys.Clock.now()
-            let now = (stamp(app.path), stamp(app.other))
-            if now != mark && now.0.1 > 0 {
-                mark = now
-                let (query, top, sort, desc, other) = (app.query.clone(), app.top, app.sort, app.desc, app.other.clone())
-                load(app.path.clone(), mut app, mut doc, mut shelf, mut sh)
-                app.query = move query
-                app.top = top
-                app.sort = sort
-                app.desc = desc
-                app.fresh = true
-                if other != "" && now.1.1 > 0 { let _ = against(other, mut app, mut doc, mut shelf) }
+        if app.path != "" {
+            let cut = shrunk(app.path, doc.map.len()) || shrunk(app.other, doc.other.len())
+            if cut || std.sys.Clock.now() - looked > 400000000 {
+                looked = std.sys.Clock.now()
+                let now = (stamp(app.path), stamp(app.other))
+                if (cut || now != mark) && now.0.1 > 0 {
+                    mark = now
+                    reopen(mut app, mut doc, mut shelf, mut sh, now)
+                }
             }
         }
         let dark = Mac.is_dark() != 0
@@ -167,6 +182,15 @@ priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } 
             asked_at = std.sys.Clock.now()
             if app.kind is .Pdf { shelf.find(app) } else { doc.ask(app) }
         }
+        if app.path != "" && (shrunk(app.path, doc.map.len()) || shrunk(app.other, doc.other.len())) {
+            let now = (stamp(app.path), stamp(app.other))
+            if now.0.1 > 0 {
+                mark = now
+                looked = std.sys.Clock.now()
+                reopen(mut app, mut doc, mut shelf, mut sh, now)
+                continue
+            }
+        }
         if doc.is_busy() {
             doc.work()
             if !doc.is_busy() || std.sys.Clock.now() - drawn > 50000000 { app.dirty = true }
@@ -176,6 +200,15 @@ priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } 
             if doc.map.len() > 0 { app.kind = .Hex; doc.kind = .Hex } else { app.kind = .Empty }
         }
         if app.dirty {
+            if app.path != "" && (shrunk(app.path, doc.map.len()) || shrunk(app.other, doc.other.len())) {
+                let now = (stamp(app.path), stamp(app.other))
+                if now.0.1 > 0 {
+                    mark = now
+                    looked = std.sys.Clock.now()
+                    reopen(mut app, mut doc, mut shelf, mut sh, now)
+                    continue
+                }
+            }
             app.dirty = false
             drawn = std.sys.Clock.now()
             if app.kind is .Picture | .Pdf { shelf.fill(mut app, mut sh) } else { doc.fill(mut app) }
