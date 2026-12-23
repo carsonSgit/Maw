@@ -8,6 +8,7 @@ priv fn load(path: str, mut app: App, mut doc: Doc, mut shelf: Shelf, mut sh: ui
     let known: Option<Kind> = if readable { kind_of(name, map.view_of()) } else { .None }
     let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
     let kind = if !there { Kind.Empty } else { known ?? Kind.Picture }
+    let held = map.len()
     let was = app.folder.len() > 0 && folder_of(app.path) == folder_of(path)
     let kept = App { dark: app.dark, w: app.w, h: app.h, strip: app.strip }
     if was { kept.folder = app.folder.clone() } else { kept.folder = around(folder_of(path)) }
@@ -15,10 +16,23 @@ priv fn load(path: str, mut app: App, mut doc: Doc, mut shelf: Shelf, mut sh: ui
     app.kind = kind
     app.path = path.clone()
     app.name = name.clone()
-    app.note = bytes_text(map.len())
+    app.held = held
+    app.note = bytes_text(held)
     for i in 0..app.folder.len() { if app.folder[i] == name { app.at = i } }
     shelf.clear(mut sh)
-    if kind is .Picture { shelf.picture(path, known is .Some(_), false) }
+    if kind is .Sqlite {
+        if sqlite_tables(path) is .Some(names) {
+            app.tables = names
+            let _ = try std.ReadMap.close(move map)
+            map = std.ReadMap.from_bytes(sqlite_catalog(app.tables))
+            kind = .Table
+            app.kind = .Table
+        } else {
+            kind = .Picture
+            app.kind = .Picture
+        }
+    }
+    if kind is .Picture { shelf.picture(path, known is .Some(_) && !(known is .Some(.Sqlite)), false) }
     if kind is .Pdf && !shelf.pdf(path, false) { app.kind = .Empty }
     let old = std.mem.replace(mut doc, Doc.open(move map, name, kind))
     Doc.close(move old)
@@ -66,10 +80,16 @@ priv fn shrunk(path: str, held: u64) -> bool needs { std.sys.Fs } {
     now.1 > 0 && now.0 < held
 }
 
-/// Opens the watched files again, keeping the search, scroll and sort.
+/// Bytes still mapped from the open file. A SQLite sheet is CSV, so the original size is kept.
+priv fn mapped(app: App, doc: Doc) -> u64 { if app.held > 0 { app.held } else { doc.map.len() } }
+
+/// Opens the watched files again, keeping the search, scroll, sort, and SQLite table.
 priv fn reopen(mut app: App, mut doc: Doc, mut shelf: Shelf, mut sh: ui.Window, now: ((u64, u64), (u64, u64))) needs { std.sys.Host, Mac, ui.WindowHost } {
-    let (query, top, sort, desc, other) = (app.query.clone(), app.top, app.sort, app.desc, app.other.clone())
+    let (query, top, sort, desc, other, table) = (app.query.clone(), app.top, app.sort, app.desc, app.other.clone(), app.table.clone())
     load(app.path.clone(), mut app, mut doc, mut shelf, mut sh)
+    if table != "" {
+        for name in app.tables { if name == table { app.table = table.clone() } }
+    }
     app.query = move query
     app.top = top
     app.sort = sort
@@ -91,7 +111,7 @@ priv fn around(folder: str) -> Vec<str> needs { std.sys.Fs } {
 }
 
 priv fn note(app: App, doc: Doc, shelf: Shelf) -> str {
-    let size = bytes_text(doc.map.len())
+    let size = bytes_text(if app.held > 0 { app.held } else { doc.map.len() })
     if doc.changes is .Some(_) { return "${commas(doc.added)} added, ${commas(doc.removed)} removed" }
     if app.other != "" && app.kind is .Pdf { return if shelf.waiting { "Comparing" } else if shelf.marks.is_empty() { "No visible changes" } else { "${commas(shelf.marks.len() / 5)} changed areas" } }
     if app.other != "" { return "" }
@@ -99,8 +119,12 @@ priv fn note(app: App, doc: Doc, shelf: Shelf) -> str {
         .Table | .Text => {
             let n = doc.rows.count(shown_bytes(doc.pretty, doc.map))
             let rows = if doc.header && n > 0 { n - 1 } else { n }
+            if app.tables.len() > 0 && app.table == "" {
+                let word = "table${if rows == 1 { "" } else { "s" }}"
+                return "${commas(rows)} $word, $size"
+            }
             let word = "${if doc.kind is .Table { "row" } else { "line" }}${if rows == 1 { "" } else { "s" }}"
-            let full = "${commas(rows)} $word, $size"
+            let full = if app.table != "" { "${app.table}: ${commas(rows)} $word, $size" } else { "${commas(rows)} $word, $size" }
             if app.refused { full.push(", too big to compare") }
             else if app.sort is .Some(_) && doc.answer.filled > KEEP { full.push(", first ${commas(KEEP)} listed") }
             else if app.sort is .None && doc.answer.rows > MAX_HITS { full.push(", first ${commas(doc.answer.hits.len())} matches listed") }
@@ -110,6 +134,15 @@ priv fn note(app: App, doc: Doc, shelf: Shelf) -> str {
         .Picture => if shelf.sizes.len() > 1 && shelf.sizes[0] >= 1.0 && doc.kind is .Picture { "${shelf.sizes[0].to_u64()} by ${shelf.sizes[1].to_u64()}, $size" } else { size }
         _ => size
     }
+}
+
+/// Replaces the CSV sheet with the catalog, or with one table's rows.
+priv fn show_sheet(mut app: App, mut doc: Doc) needs { std.sys.Fs } {
+    let csv = if app.table == "" { Option.Some(sqlite_catalog(app.tables)) } else { sqlite_table(app.path, app.table) }
+    let .Some(bytes) = csv else { return }
+    let old = std.mem.replace(mut doc, Doc.open(std.ReadMap.from_bytes(move bytes), app.name, .Table))
+    Doc.close(move old)
+    app.kind = .Table
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
@@ -141,6 +174,7 @@ priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } 
     let asked_at = born
     let drawn: u64 = 0
     let looked: u64 = 0
+    let sheet = ""
     let mark: ((u64, u64), (u64, u64)) = ((0, 0), (0, 0))
     loop {
         let busy = doc.is_busy() || shelf.is_busy() || app.dirty || w.wants_frame()
@@ -158,17 +192,19 @@ priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } 
             let path = asked.clone()
             app.open = .None
             load(path, mut app, mut doc, mut shelf, mut sh)
+            sheet = app.table.clone()
             if args.len() > 1 && !shown { let _ = against(resolved(args[1]), mut app, mut doc, mut shelf) }
             mark = (stamp(path), stamp(app.other))
         }
         if app.path != "" {
-            let cut = shrunk(app.path, doc.map.len()) || shrunk(app.other, doc.other.len())
+            let cut = shrunk(app.path, mapped(app, doc)) || shrunk(app.other, doc.other.len())
             if cut || std.sys.Clock.now() - looked > 400000000 {
                 looked = std.sys.Clock.now()
                 let now = (stamp(app.path), stamp(app.other))
                 if (cut || now != mark) && now.0.1 > 0 {
                     mark = now
                     reopen(mut app, mut doc, mut shelf, mut sh, now)
+                    sheet = ""
                 }
             }
         }
@@ -180,14 +216,19 @@ priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } 
             app.fresh = false
             app.refused = false
             asked_at = std.sys.Clock.now()
+            if app.tables.len() > 0 && app.table != sheet {
+                show_sheet(mut app, mut doc)
+                sheet = app.table.clone()
+            }
             if app.kind is .Pdf { shelf.find(app) } else { doc.ask(app) }
         }
-        if app.path != "" && (shrunk(app.path, doc.map.len()) || shrunk(app.other, doc.other.len())) {
+        if app.path != "" && (shrunk(app.path, mapped(app, doc)) || shrunk(app.other, doc.other.len())) {
             let now = (stamp(app.path), stamp(app.other))
             if now.0.1 > 0 {
                 mark = now
                 looked = std.sys.Clock.now()
                 reopen(mut app, mut doc, mut shelf, mut sh, now)
+                sheet = ""
                 continue
             }
         }
@@ -200,12 +241,13 @@ priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } 
             if doc.map.len() > 0 { app.kind = .Hex; doc.kind = .Hex } else { app.kind = .Empty }
         }
         if app.dirty {
-            if app.path != "" && (shrunk(app.path, doc.map.len()) || shrunk(app.other, doc.other.len())) {
+            if app.path != "" && (shrunk(app.path, mapped(app, doc)) || shrunk(app.other, doc.other.len())) {
                 let now = (stamp(app.path), stamp(app.other))
                 if now.0.1 > 0 {
                     mark = now
                     looked = std.sys.Clock.now()
                     reopen(mut app, mut doc, mut shelf, mut sh, now)
+                    sheet = ""
                     continue
                 }
             }

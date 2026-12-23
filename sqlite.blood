@@ -1,0 +1,97 @@
+namespace maw
+
+/// SQLite files start with this 16-byte header, including the trailing NUL.
+pub fn is_sqlite(d: [u8]) -> bool {
+    if d.len < 16 { return false }
+    let magic = std.bytes.of_str("SQLite format 3")
+    for i in 0..15u64 { if d[i] != magic[i] { return false } }
+    d[15] == 0u8
+}
+
+/// User tables in `path`, or nothing when the file can't be read as SQLite.
+pub fn sqlite_tables(path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return .None }
+    let rows = try { db.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")? } catch {
+        bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => {
+            bsqlite.Database.close(move db)
+            return .None
+        }
+    }
+    let names: Vec<str> = []
+    for i in 0..rows.len() {
+        if rows.cell(i, 0) is .Some(v) {
+            if v is .Text(b) {
+                if (try std.bytes.to_str(b.view_of())) is .Ok(name) { names.push(name.clone()) }
+            }
+        }
+    }
+    bsqlite.Database.close(move db)
+    .Some(move names)
+}
+
+/// Table names as a one-column CSV the rest of Maw can search and sort.
+pub fn sqlite_catalog(tables: Vec<str>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("Table\n")
+    for name in tables {
+        csv_cell(mut b, name)
+        b.push_byte(10u8)
+    }
+    b
+}
+
+/// One table as CSV, with a header row, so search and sort reuse the CSV path.
+pub fn sqlite_table(path: str, table: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return .None }
+    let sql = "SELECT * FROM ${sql_ident(table)}"
+    let rows = try { db.query(sql)? } catch {
+        bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => {
+            bsqlite.Database.close(move db)
+            return .None
+        }
+    }
+    let b = std.bytes.Bytes.new()
+    for i in 0..rows.columns.len() {
+        if i > 0 { b.push_byte(44u8) }
+        csv_cell(mut b, rows.columns[i].name)
+    }
+    b.push_byte(10u8)
+    for r in 0..rows.len() {
+        for c in 0..rows.columns.len() {
+            if c > 0 { b.push_byte(44u8) }
+            csv_cell(mut b, cell_text(rows, r, c))
+        }
+        b.push_byte(10u8)
+    }
+    bsqlite.Database.close(move db)
+    .Some(move b)
+}
+
+priv fn sql_ident(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }
+
+priv fn csv_cell(mut b: std.bytes.Bytes, s: str) {
+    let raw = std.bytes.of_str(s)
+    let quote = false
+    for i in 0..raw.len() {
+        let c = raw[i]
+        if c == 44u8 || c == 34u8 || c == 10u8 || c == 13u8 { quote = true }
+    }
+    if !quote { b.push_str(s); return }
+    b.push_byte(34u8)
+    for i in 0..raw.len() {
+        if raw[i] == 34u8 { b.push_byte(34u8) }
+        b.push_byte(raw[i])
+    }
+    b.push_byte(34u8)
+}
+
+priv fn cell_text(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    let .Some(v) = rows.cell(row, col) else { return "" }
+    match v {
+        .Null => ""
+        .Int(n) => "$n"
+        .Real(n) => "$n"
+        .Text(b) => std.bytes.to_str(b.view_of()) ?? ""
+        .Blob(data) => "${data.len()} bytes"
+    }
+}
