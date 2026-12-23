@@ -1,0 +1,67 @@
+namespace maw
+
+priv fn sample_db(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec("CREATE TABLE cities(id INTEGER, name TEXT, pop INTEGER)")?
+    let _ = db.exec("INSERT INTO cities VALUES (1, 'Lima', 10), (2, 'Oslo', 7), (3, 'Quito', 30)")?
+    let _ = db.exec("CREATE TABLE notes(body TEXT)")?
+    let _ = db.exec("INSERT INTO notes VALUES ('plain'), ('Needle, two')")?
+    bsqlite.Database.close(move db)
+}
+
+priv fn ask_csv(b: std.bytes.Bytes, q: Query) -> Answer needs { std.tasks.Tasks } {
+    let d = b.view_of()
+    let r = Rows.new(d.len, true)
+    while !r.is_done() { r.scan(d, 3) }
+    let a = Answer {}
+    while a.next < r.blocks() { a.scan(q, r, d, 3) }
+    a.settle(q, r, d)
+    a
+}
+
+test "kind_of treats a SQLite header as SQLite" {
+    let d = std.bytes.of_str("SQLite format 3\u{0}and then some")
+    assert kind_of("data.db", d.view_of()) == .Some(.Sqlite)
+    assert kind_of("notes.csv", std.bytes.of_str("a,b\n1,2\n").view_of()) == .Some(.Table)
+}
+
+test "a SQLite file lists its tables" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("maw-sqlite")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("city.db")?
+        sample_db(path)?
+        let names = sqlite_tables(path) ?? []
+        assert names.len() == 2
+        assert names[0] == "cities"
+        assert names[1] == "notes"
+        let csv = sqlite_catalog(names)
+        let text = csv.to_str() ?? ""
+        assert text == "Table\ncities\nnotes\n"
+    }
+}
+
+test "a SQLite table dumps to CSV that search and sort can read" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("maw-sqlite")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("city.db")?
+        sample_db(path)?
+        let csv = sqlite_table(path, "cities") ?? std.bytes.Bytes.new()
+        let text = csv.to_str() ?? ""
+        assert text.starts_with("id,name,pop\n")
+        assert text.contains("Lima")
+        let word = std.bytes.of_str("lima")
+        let found = ask_csv(csv, Query { needle: word.clone(), pivot: pivot_of(word.view_of()), header: true })
+        assert found.hits.len() == 1
+        let sorted = sqlite_table(path, "cities") ?? std.bytes.Bytes.new()
+        let ranked = ask_csv(sorted, Query { col: .Some(2), numeric: true, header: true, lo: 0.0, hi: 30.0, desc: true })
+        assert ranked.filled == 3
+        assert ranked.max == 30.0
+        let again = sqlite_table(path, "cities") ?? std.bytes.Bytes.new()
+        let d = again.view_of()
+        let top = nth(d, ranked.keys[0].at, row_end_from(d, ranked.keys[0].at, false, true), 44u8, 2)
+        assert (number(d[top.from..top.to]) ?? 0.0) == 30.0
+    }
+}

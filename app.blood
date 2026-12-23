@@ -1,7 +1,7 @@
 namespace maw
 
 @derive(Copy, Eq)
-pub enum Kind { Empty, Table, Text, Hex, Picture, Pdf }
+pub enum Kind { Empty, Table, Text, Hex, Picture, Pdf, Sqlite }
 
 pub const BAR: f32 = 52.0
 pub const HEAD: f32 = 30.0
@@ -77,6 +77,9 @@ pub struct App {
     pub fresh: bool = false
     pub dirty: bool = true
     pub preview: bool = true
+    pub tables: Vec<str> = []
+    pub table: str = ""
+    pub held: u64 = 0
 }
 
 pub enum Msg {
@@ -168,10 +171,18 @@ impl ui.App<Msg> for App {
                 s.open = .Some(std.path.join_in(.Posix, folder_of(s.path), s.folder[ix]))
             }
             .Pick { number } => {
-                s.goto = .Some(number)
-                s.query = ""
-                s.sort = .None
-                s.fresh = true
+                if s.tables.len() > 0 && s.table == "" && number < s.tables.len() {
+                    s.table = s.tables[number].clone()
+                    s.query = ""
+                    s.sort = .None
+                    s.top = 0.0
+                    s.fresh = true
+                } else {
+                    s.goto = .Some(number)
+                    s.query = ""
+                    s.sort = .None
+                    s.fresh = true
+                }
             }
             .Zoom { by } => {
                 let was = s.zoom
@@ -191,6 +202,7 @@ impl ui.App<Msg> for App {
                 if s.other != "" { s.open = .Some(s.path.clone()) }
                 else if s.query != "" { s.query = ""; s.fresh = true }
                 else if s.sort is .Some(_) { s.sort = .None; s.fresh = true }
+                else if s.table != "" { s.table = ""; s.fresh = true }
                 else if is_markdown(s.name) && !s.preview { s.preview = true }
                 else { s.zoom = 1.0 }
                 s.top = 0.0

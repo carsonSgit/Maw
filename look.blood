@@ -120,7 +120,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
                 v.col("content", ui.Box { w: .Fixed { pt: s.body_w() }, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
                     match s.kind {
                         .Empty => empty(s, mut v, c)
-                        .Table | .Text | .Hex => rows(s, mut v, c)
+                        .Table | .Text | .Hex | .Sqlite => rows(s, mut v, c)
                         .Picture | .Pdf => shots(s, mut v, c)
                     }
                 }
@@ -276,7 +276,7 @@ priv fn rows(s: App, mut v: ui.View<Msg>, c: Ink) {
             let code = s.markdown_preview() && line.role == ROLE_CODE
             let base = if on { marked } else if side is .Added { added } else if side is .Removed { removed } else if code { v.style(ui.Style { bg: .Some(c.raised), clip_children: true }) } else { plain }
             v.row_ix(first + i, ui.Box { w: .Fill, h: .Fixed { pt: s.row_h() }, align: .Center, snap: true, style: base }) { v =>
-                if s.query != "" || s.sort is .Some(_) { v.on_click(Msg.Pick { number: line.number }) }
+                if s.query != "" || s.sort is .Some(_) || (s.tables.len() > 0 && s.table == "") { v.on_click(Msg.Pick { number: line.number }) }
                 if s.markdown_preview() {
                     v.spacer("pad", .Fixed { pt: gutter }, .Fixed { pt: 1.0 })
                     if line.role == ROLE_RULE {

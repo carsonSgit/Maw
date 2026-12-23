@@ -82,6 +82,7 @@ pub fn kind_of(name: str, d: [u8]) -> Option<Kind> {
     let e = ending(name)
     if is_one_of(e, "png jpg jpeg gif heic heif webp tif tiff bmp ico icns avif raw cr2 cr3 nef arw dng orf rw2 psd") { return .Some(.Picture) }
     if d.len > 4 && d[0] == 37u8 && d[1] == 80u8 && d[2] == 68u8 && d[3] == 70u8 { return .Some(.Pdf) }
+    if is_sqlite(d) { return .Some(.Sqlite) }
     let head = d[0..std.num.min(d.len, 8192)]
     let whole = std.bytes.utf8_safe_prefix_len(head, head.len)
     if std.bytes.find_byte(head, 0, head.len, 0u8) < head.len || !std.bytes.is_valid_utf8_range(head, 0, whole) { return .None }
