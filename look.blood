@@ -39,6 +39,8 @@ pub fn ink(dark: bool) -> Ink {
 }
 
 priv fn tone(c: Ink, dark: bool, tag: u8) -> ui.Color {
+    if tag == MD_LINK { return c.accent }
+    if tag == MD_CODE { return c.text }
     let pair: (u32, u32) = match tag {
         1u8 => (0xFF7AB2, 0xAD3DA4)
         2u8 => (0xFF9D7A, 0xC4301C)
@@ -54,6 +56,15 @@ priv fn tone(c: Ink, dark: bool, tag: u8) -> ui.Color {
     hue(if dark { pair.0 } else { pair.1 })
 }
 
+priv fn preview_font(role: u8, tag: u8) -> ui.Font {
+    if tag == MD_CODE || role == ROLE_CODE { return ui.Font.sized(CODE_FONT, ui.FACE_MONO) }
+    if tag == MD_STRONG || (role >= 1u8 && role <= 6u8) {
+        let size = if role == 1u8 { 18.0 } else if role == 2u8 { 16.0 } else if role == 3u8 { 14.5 } else if role >= 1u8 && role <= 6u8 { 13.5 } else { 13.0 }
+        return ui.Font.sized(size, ui.FACE_SEMIBOLD)
+    }
+    ui.Font.sized(13.0, if tag == MD_EM { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+}
+
 priv const ROW_FONT: f32 = 12.5
 priv const CODE_FONT: f32 = 12.0
 
@@ -67,13 +78,15 @@ priv fn place(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, bod
     }
 }
 
-priv fn cell(mut v: ui.View<Msg>, s: App, c: Ink, key: str, it: Cell, font: ui.Font, w: ui.Sizing, right: bool, dim: bool, side: Side) {
-    let base = if dim { c.muted } else { c.text }
+priv fn cell(mut v: ui.View<Msg>, s: App, c: Ink, key: str, it: Cell, font: ui.Font, w: ui.Sizing, right: bool, dim: bool, side: Side, role: u8) {
+    let base = if dim { c.muted } else if role == ROLE_QUOTE { c.muted } else { c.text }
+    let preview = s.markdown_preview()
     if it.pieces.len() <= 1 {
         let tag = if it.pieces.len() == 1 { it.pieces[0].tag } else { 0u8 }
         if tag & HIT == 0u8 {
             let color = if tag == 0u8 { base } else { tone(c, s.dark, tag) }
-            let style = v.style(ui.Style { font, color: .Some(color), text_align: .Some(if right { .Right } else { .Left }), clip_children: true })
+            let used = if preview { preview_font(role, tag) } else { font }
+            let style = v.style(ui.Style { font: used, color: .Some(color), text_align: .Some(if right { .Right } else { .Left }), clip_children: true })
             v.text_box(key, it.text, w, .Hug, style)
             return
         }
@@ -84,7 +97,8 @@ priv fn cell(mut v: ui.View<Msg>, s: App, c: Ink, key: str, it: Cell, font: ui.F
             let hit = p.tag & HIT != 0u8
             let tag = p.tag & 127u8
             let color = if hit && side is .Same { c.hit_text } else if tag == 0u8 { base } else { tone(c, s.dark, tag) }
-            let style = v.style(ui.Style { font, color: .Some(color) })
+            let used = if preview { preview_font(role, tag) } else { font }
+            let style = v.style(ui.Style { font: used, color: .Some(color) })
             if hit {
                 v.row_ix(i, ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(if side is .Added { c.added_word } else if side is .Removed { c.removed_word } else { c.hit }), radius: 2.5 }) }) { v => v.text("p", it.text[p.from..p.to], style) }
             } else { v.text("p$i", it.text[p.from..p.to], style) }
@@ -174,6 +188,13 @@ priv fn bar(s: App, mut v: ui.View<Msg>, c: Ink) {
                 v.text("say", "Done", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(c.text) }))
             }
         } else if s.kind is .Table | .Text | .Pdf {
+            if is_markdown(s.name) && s.other == "" {
+                v.row("preview", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 12.0, right: 12.0 }
+                    style: v.style(ui.Style { bg: .Some(c.raised), hover_bg: .Some(c.line), border: .Some(c.line), border_w: 1.0, radius: 8.0, squircle: true }) }) { v =>
+                    v.on_click(Msg.TogglePreview)
+                    v.text("say", if s.preview && s.query == "" { "Source" } else { "Preview" }, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(c.text) }))
+                }
+            }
             let edge = if s.query == "" { c.line } else { c.accent }
             v.row("search", ui.Box { w: .Fixed { pt: 300.0 }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 11.0 }
                 style: v.style(ui.Style { bg: .Some(c.raised), border: .Some(edge), border_w: 1.0, radius: 8.0, squircle: true }) }) { v =>
@@ -252,18 +273,30 @@ priv fn rows(s: App, mut v: ui.View<Msg>, c: Ink) {
                 }
                 continue
             }
-            let base = if on { marked } else if side is .Added { added } else if side is .Removed { removed } else { plain }
+            let code = s.markdown_preview() && line.role == ROLE_CODE
+            let base = if on { marked } else if side is .Added { added } else if side is .Removed { removed } else if code { v.style(ui.Style { bg: .Some(c.raised), clip_children: true }) } else { plain }
             v.row_ix(first + i, ui.Box { w: .Fill, h: .Fixed { pt: s.row_h() }, align: .Center, snap: true, style: base }) { v =>
                 if s.query != "" || s.sort is .Some(_) { v.on_click(Msg.Pick { number: line.number }) }
-                let label = if s.kind is .Hex { "${line.number}" } else { commas(line.number + 1) }
-                v.text_box("n", label, .Fixed { pt: gutter - 16.0 }, .Hug, if on { num_on } else { num })
-                v.text_box("sign", if side is .Added { "+" } else if side is .Removed { "-" } else { "" }, .Fixed { pt: 16.0 }, .Hug, sign)
-                if s.kind is .Table { columns(s, mut v, c, from, slip, .Some(i)) }
-                else {
-                    for k in 0..line.cells.len() {
-                        let wide: ui.Sizing = if s.kind is .Hex { .Hug } else { .Fixed { pt: 8000.0 } }
-                        cell(mut v, s, c, "c$k", line.cells[k], ui.Font.sized(CODE_FONT, ui.FACE_MONO), wide, false, k == 1, line.side)
-                        if k == 0 && s.kind is .Hex { v.spacer("mid", .Fixed { pt: 18.0 }, .Fixed { pt: 1.0 }) }
+                if s.markdown_preview() {
+                    v.spacer("pad", .Fixed { pt: gutter }, .Fixed { pt: 1.0 })
+                    if line.role == ROLE_RULE {
+                        v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c.line) }) })
+                    } else if line.role != ROLE_BLANK {
+                        for k in 0..line.cells.len() {
+                            cell(mut v, s, c, "c$k", line.cells[k], preview_font(line.role, 0u8), .Fixed { pt: 8000.0 }, false, false, line.side, line.role)
+                        }
+                    }
+                } else {
+                    let label = if s.kind is .Hex { "${line.number}" } else { commas(line.number + 1) }
+                    v.text_box("n", label, .Fixed { pt: gutter - 16.0 }, .Hug, if on { num_on } else { num })
+                    v.text_box("sign", if side is .Added { "+" } else if side is .Removed { "-" } else { "" }, .Fixed { pt: 16.0 }, .Hug, sign)
+                    if s.kind is .Table { columns(s, mut v, c, from, slip, .Some(i)) }
+                    else {
+                        for k in 0..line.cells.len() {
+                            let wide: ui.Sizing = if s.kind is .Hex { .Hug } else { .Fixed { pt: 8000.0 } }
+                            cell(mut v, s, c, "c$k", line.cells[k], ui.Font.sized(CODE_FONT, ui.FACE_MONO), wide, false, k == 1, line.side, 0u8)
+                            if k == 0 && s.kind is .Hex { v.spacer("mid", .Fixed { pt: 18.0 }, .Fixed { pt: 1.0 }) }
+                        }
                     }
                 }
             }
@@ -293,7 +326,7 @@ priv fn value(s: App, mut v: ui.View<Msg>, c: Ink, k: u64, line: Line) {
     v.row_ix(k, ui.Box { w: .Fixed { pt: col.width }, h: .Hug, pad: ui.Insets { left: 10.0, right: 10.0 } }) { v =>
         if k < line.cells.len() {
             let font = if col.numeric { ui.Font.sized(ROW_FONT - 0.5, ui.FACE_TABULAR_MONO) } else { ui.Font.sized(ROW_FONT, ui.FACE_REGULAR) }
-            cell(mut v, s, c, "t", line.cells[k], font, .Fill, col.numeric, false, line.side)
+            cell(mut v, s, c, "t", line.cells[k], font, .Fill, col.numeric, false, line.side, 0u8)
         }
     }
 }

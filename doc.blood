@@ -24,6 +24,7 @@ pub linear struct Doc {
     pub pace: u64 = 32
     pub ranked: u64 = 0
     pub settled: bool = true
+    pub preview: Vec<Line> = []
 }
 
 pub fn Doc.empty() -> Doc {
@@ -93,6 +94,7 @@ pub fn Doc.open(move map: std.ReadMap, name: str, kind: Kind) -> Doc {
     doc.lang = ending(name)
     if kind is .Text { swap_map(mut doc.pretty, held(name, doc.map.view_of())) }
     doc.rows = Rows.new(shown_bytes(doc.pretty, doc.map).len, kind is .Table)
+    if kind is .Text && is_markdown(name) { doc.preview = format_markdown(doc.map.view_of()) }
     move doc
 }
 
@@ -249,6 +251,31 @@ priv fn Doc.shown(doc: Doc) -> u64 {
     if doc.header && n > 0 { n - 1 } else { n }
 }
 
+priv fn preview_at(lines: Vec<Line>, source: u64) -> u64 {
+    for i in 0..lines.len() {
+        if lines[i].role != ROLE_BLANK && lines[i].number >= source { return i }
+    }
+    if lines.len() > 0 { lines.len() - 1 } else { 0u64 }
+}
+
+priv fn Doc.fill_preview(doc: Doc, mut app: App) {
+    app.lines.clear()
+    app.count = doc.preview.len()
+    app.total = doc.rows.count(doc.map.view_of())
+    app.progress = 1.0
+    app.wide = 100000.0
+    app.found = ""
+    if app.goto is .Some(n) {
+        app.top = std.num.max(preview_at(doc.preview, n).to_f64() - app.span() / 3.0, 0.0)
+        app.cursor = n + 1
+        app.goto = .None
+    }
+    app.settle()
+    let first = app.top.to_u64()
+    let last = std.num.min(first + app.span().to_u64() + 2, app.count)
+    for i in first..last { app.lines.push(doc.preview[i].clone()) }
+}
+
 /// Copies what the window can show into `app`: the visible rows, the counts and the chart.
 pub fn Doc.fill(doc: Doc, mut app: App) {
     let d = shown_bytes(doc.pretty, doc.map)
@@ -262,6 +289,7 @@ pub fn Doc.fill(doc: Doc, mut app: App) {
         return
     }
     if !(doc.kind is .Table | .Text) { return }
+    if app.markdown_preview() && doc.preview.len() > 0 { doc.fill_preview(mut app); return }
     app.count = doc.shown()
     app.total = doc.rows.count(d)
     let blocks = std.num.max(doc.rows.blocks(), 1).to_f32()
