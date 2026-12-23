@@ -1,0 +1,66 @@
+look.blood
+  s_0d7c9e87fd90b7::t_91260653a764d5 2-372
+  s_0d7c9e87fd90b7::t_13640ca049e75c 1,373-469
+compare.blood
+  s_0d7c9e87fd90b7::t_d7899ec45494dd 1-180
+  s_0d7c9e87fd90b7::t_4e8b1bf5523afb 181-182
+main.blood
+  s_0d7c9e87fd90b7::t_41fd03dffbdf26 3-118,120
+  s_0d7c9e87fd90b7::t_e8c821c83d547a 1-2,119,121-198
+compare_tests.blood
+  s_0d7c9e87fd90b7::t_b9a8b1b8b8fad4 1-65
+shelf.blood
+  s_0d7c9e87fd90b7::t_667e333d5de658 1-174
+  s_0d7c9e87fd90b7::t_e540742b410e55 175-208
+query_tests.blood
+  s_0d7c9e87fd90b7::t_40ae32fd47bc00 1-77
+query.blood
+  s_0d7c9e87fd90b7::t_87c0de09ffecaa 1-181
+rows.blood
+  s_0d7c9e87fd90b7::t_7cde92e54afbf7 12,19,23,35,53,73,96,104,109,111-115,131
+  s_0d7c9e87fd90b7::t_714ce234ee079c 1-11,13-18,20-22,24-34,36-52,54-72,74-95,97-103,105-108,110,116-130
+cells.blood
+  s_0d7c9e87fd90b7::t_370d2393263267 1-116
+.gitattributes
+  s_0d7c9e87fd90b7::t_3cd1dcc8c6a556 1
+.gitignore
+  s_0d7c9e87fd90b7::t_e16b4c0d48c797 1-10
+AGENTS.md
+  s_0d7c9e87fd90b7::t_9d3daca8bb4ebc 1-3
+app.blood
+  s_0d7c9e87fd90b7::t_fbaaf93b0bce6d 1-241
+app_tests.blood
+  s_0d7c9e87fd90b7::t_26eca622680eb2 1-77
+bundle.sh
+  s_0d7c9e87fd90b7::t_4643cad0e20dbb 1-10
+doc.blood
+  s_0d7c9e87fd90b7::t_fa65ce2ffc9f8d 1-416
+mac.blood
+  s_0d7c9e87fd90b7::t_8cafc8d41c792f 1-20
+mac/Info.plist
+  s_0d7c9e87fd90b7::t_56e43f1c4b29b3 1-22
+mac/maw_mac.m
+  s_0d7c9e87fd90b7::t_c8eb98f0f26779 1-312
+package.blood
+  s_0d7c9e87fd90b7::t_03df265de30c1f 1-18
+package.lock
+  s_0d7c9e87fd90b7::t_fd7be9e19d9b29 1-119
+rows_tests.blood
+  s_0d7c9e87fd90b7::t_9ffbead257c50c 1-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5bbb3b63656a73b3460d3bb70673a8bad9677025",
+  "prompts": {},
+  "sessions": {
+    "s_0d7c9e87fd90b7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f382d73d-0c16-4e20-aec0-9fc9d1cdda7e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Carson <carsonspriggs6@gmail.com>"
+    }
+  }
+}
