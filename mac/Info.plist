@@ -6,6 +6,7 @@
     <key>CFBundleIdentifier</key><string>io.github.carsonsgit.maw</string>
     <key>CFBundleExecutable</key><string>maw</string>
     <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleIconFile</key><string>Maw</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
