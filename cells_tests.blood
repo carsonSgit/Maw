@@ -1,0 +1,85 @@
+namespace maw
+
+priv fn cells(text: str, delim: u8) -> Vec<Span> {
+    let d = std.bytes.of_str(text)
+    let out: Vec<Span> = []
+    split(d.view_of(), 0, d.len(), delim, mut out)
+    out
+}
+
+priv fn piece(text: str, s: Span) -> str {
+    say(std.bytes.of_str(text).view_of(), s.from, s.to)
+}
+
+test "plain cells split on the delimiter" {
+    let row = "a,b,c"
+    let out = cells(row, 44u8)
+    assert out.len() == 3
+    assert piece(row, out[0]) == "a"
+    assert piece(row, out[1]) == "b"
+    assert piece(row, out[2]) == "c"
+    let tabs = cells("a\tb\tc", 9u8)
+    assert tabs.len() == 3
+    let semis = cells("a;b;c", 59u8)
+    assert semis.len() == 3
+    let pipes = cells("a|b|c", 124u8)
+    assert pipes.len() == 3
+}
+
+test "quoted cells keep delimiters and escaped quotes" {
+    let row = "a,\"b,c\",d"
+    let out = cells(row, 44u8)
+    assert out.len() == 3
+    assert piece(row, out[0]) == "a"
+    assert piece(row, out[1]) == "b,c"
+    assert piece(row, out[2]) == "d"
+    assert out[1] == Span { from: 3, to: 6 }
+
+    let quoted = "\"b, \"\"c\"\"\""
+    let one = cells(quoted, 44u8)
+    assert one.len() == 1
+    assert one[0] == Span { from: 1, to: 9 }
+    assert piece(quoted, one[0]) == "b, \"\"c\"\""
+}
+
+test "empty cells stay empty, including a trailing delimiter" {
+    let row = "a,,c,"
+    let out = cells(row, 44u8)
+    assert out.len() == 4
+    assert out[1].from == out[1].to
+    assert out[3].from == out[3].to
+    assert piece(row, out[0]) == "a"
+    assert piece(row, out[2]) == "c"
+    let blank = cells("", 44u8)
+    assert blank.len() == 1
+    assert blank[0].from == blank[0].to
+}
+
+test "a carriage return at the end of a row is not part of the last cell" {
+    let row = "a,b\r"
+    let out = cells(row, 44u8)
+    assert out.len() == 2
+    assert piece(row, out[1]) == "b"
+    let d = std.bytes.of_str(row)
+    assert nth(d.view_of(), 0, d.len(), 44u8, 1) == out[1]
+}
+
+test "nth returns the asked cell, or an empty span past the end" {
+    let row = "a,\"b,c\",d"
+    let d = std.bytes.of_str(row)
+    let out = cells(row, 44u8)
+    assert nth(d.view_of(), 0, d.len(), 44u8, 0) == out[0]
+    assert nth(d.view_of(), 0, d.len(), 44u8, 1) == out[1]
+    assert nth(d.view_of(), 0, d.len(), 44u8, 2) == out[2]
+    let miss = nth(d.view_of(), 0, d.len(), 44u8, 3)
+    assert miss.from == miss.to
+    assert miss.from == d.len()
+}
+
+test "an unclosed quote takes the rest of the row" {
+    let row = "a,\"b,c"
+    let out = cells(row, 44u8)
+    assert out.len() == 2
+    assert piece(row, out[0]) == "a"
+    assert piece(row, out[1]) == "b,c"
+}
