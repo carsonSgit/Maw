@@ -1,0 +1,77 @@
+namespace maw
+
+priv fn numbers(rows: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("id,name,score\n")
+    for i in 0..rows {
+        let note = if i % 1000 == 7 { "\"Needle, two\nlines\"" } else { "plain" }
+        b.push_str("$i,$note,${(i * 7919) % 100003}\n")
+    }
+    b
+}
+
+priv fn ask(b: std.bytes.Bytes, q: Query) -> Answer needs { std.tasks.Tasks } {
+    let d = b.view_of()
+    let r = Rows.new(d.len, true)
+    while !r.is_done() { r.scan(d, 3) }
+    let a = Answer {}
+    while a.next < r.blocks() { a.scan(q, r, d, 3) }
+    a.settle(q, r, d)
+    a
+}
+
+test "filter finds every row once, across blocks and quoted newlines" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let b = numbers(90000)
+        let word = std.bytes.of_str("needle")
+        let a = ask(b, Query { needle: word.clone(), pivot: pivot_of(word.view_of()), header: true })
+        assert a.rows == 90
+        assert a.hits.len() == 90
+        let d = b.view_of()
+        for h in a.hits { assert seek(d, h, h + 20, word.view_of(), 0) < h + 20 }
+    }
+}
+
+test "sort keeps the largest numbers first and sums the column" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let b = numbers(90000)
+        let a = ask(b, Query { col: .Some(2), numeric: true, header: true, lo: 0.0, hi: 100003.0 })
+        assert a.filled == 90000
+        let d = b.view_of()
+        let want: u64 = 0
+        let top: u64 = 0
+        for i in 0..90000u64 {
+            want += (i * 7919) % 100003
+            top = std.num.max(top, (i * 7919) % 100003)
+        }
+        assert a.sum == want.to_f64()
+        assert a.max == top.to_f64()
+        let last = a.max
+        for key in a.keys {
+            let s = nth(d, key.at, row_end_from(d, key.at, false, true), 44u8, 2)
+            let v = number(d[s.from..s.to]) ?? -1.0
+            assert v <= last
+            last = v
+        }
+    }
+}
+
+test "numbers read past currency, commas and percent" {
+    assert (number(std.bytes.of_str("$1,234.50").view_of()) ?? 0.0) == 1234.5
+    assert (number(std.bytes.of_str("-3").view_of()) ?? 0.0) == -3.0
+    assert (number(std.bytes.of_str("12%").view_of()) ?? 0.0) == 12.0
+    assert (number(std.bytes.of_str("1.5e3").view_of()) ?? 0.0) == 1500.0
+    assert number(std.bytes.of_str("2024-01-02").view_of()) is .None
+    assert number(std.bytes.of_str("abc").view_of()) is .None
+    assert number(std.bytes.of_str("").view_of()) is .None
+}
+
+test "cells split on quotes and escaped quotes" {
+    let d = std.bytes.of_str("a,\"b, \"\"c\"\"\",,d")
+    let out: Vec<Span> = []
+    split(d.view_of(), 0, d.len(), 44u8, mut out)
+    assert out.len() == 4
+    assert out[1] == Span { from: 3, to: 11 }
+    assert out[2].from == out[2].to
+    assert nth(d.view_of(), 0, d.len(), 44u8, 3) == out[3]
+}

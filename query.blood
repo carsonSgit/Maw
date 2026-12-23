@@ -1,0 +1,181 @@
+namespace maw
+
+pub const KEEP: u64 = 100000
+pub const MAX_HITS: u64 = 5000000
+pub const BINS: u64 = 40
+
+@derive(Copy)
+pub struct Key { pub a: u64, pub b: u64, pub at: u64 }
+
+/// What one pass over the file looks for: rows holding `needle`, ranked and charted by `col`.
+pub struct Query {
+    pub needle: Vec<u8> = []
+    pub pivot: u64 = 0
+    pub col: Option<u64> = .None
+    pub numeric: bool = false
+    pub desc: bool = true
+    pub delim: u8 = 44u8
+    pub header: bool = false
+    pub lo: f64 = 0.0
+    pub hi: f64 = 0.0
+    pub tops: Vec<Vec<u8>> = []
+}
+
+pub struct Answer {
+    pub hits: Vec<u64> = []
+    pub keys: Vec<Key> = []
+    pub rows: u64 = 0
+    pub filled: u64 = 0
+    pub sum: f64 = 0.0
+    pub min: f64 = 0.0
+    pub max: f64 = 0.0
+    pub bins: [u64; 40] = [0u64; 40]
+    pub next: u64 = 0
+    pub limit: Option<Key> = .None
+}
+
+pub fn Query.is_idle(q: Query) -> bool { q.needle.is_empty() && q.col is .None }
+
+priv fn before(x: Key, y: Key) -> bool {
+    if x.a != y.a { return x.a < y.a }
+    if x.b != y.b { return x.b < y.b }
+    x.at < y.at
+}
+
+priv fn order(x: Key, y: Key) -> std.Ordering {
+    if before(x, y) { .Less } else if before(y, x) { .Greater } else { .Equal }
+}
+
+priv fn number_key(v: f64) -> u64 {
+    let bits = std.f64.to_bits(v)
+    if bits >> 63 == 1 { bits ^ 0xFFFFFFFFFFFFFFFF } else { bits | 0x8000000000000000 }
+}
+
+priv fn text_key(cell: [u8]) -> (u64, u64) {
+    let word: [u64; 2] = [0u64, 0u64]
+    for i in 0..16u64 {
+        let c = if i < cell.len { lower(cell[i]) } else { 0u8 }
+        word[i / 8] = (word[i / 8] << 8) | c.to_u64()
+    }
+    (word[0], word[1])
+}
+
+/// Which bar a number belongs to. Outliers land in the first or last bar.
+pub fn bin_of(q: Query, v: f64) -> u64 {
+    if !(v > q.lo) || q.hi <= q.lo { return 0u64 }
+    if v >= q.hi { return BINS - 1 }
+    std.num.min(((v - q.lo) / (q.hi - q.lo) * BINS.to_f64()).to_u64(), BINS - 1)
+}
+
+priv fn take(mut a: Answer, q: Query, d: [u8], at: u64, end: u64, limit: Option<Key>) {
+    a.rows += 1
+    let .Some(col) = q.col else { a.hits.push(at); return }
+    let s = nth(d, at, end, q.delim, col)
+    let cell = d[s.from..s.to]
+    let x: u64 = 0
+    let y: u64 = 0
+    if q.numeric {
+        let .Some(v) = number(cell) else { return }
+        if a.filled == 0 || v < a.min { a.min = v }
+        if a.filled == 0 || v > a.max { a.max = v }
+        a.sum += v
+        a.bins[bin_of(q, v)] += 1
+        x = number_key(v)
+    } else {
+        if cell.len == 0 { return }
+        for i in 0..q.tops.len() {
+            if std.bytes.eq(q.tops[i].view_of(), cell) { a.bins[i] += 1; break }
+        }
+        let (hi, lo) = text_key(cell)
+        x = hi
+        y = lo
+    }
+    a.filled += 1
+    let flip: u64 = if q.desc { 0xFFFFFFFFFFFFFFFF } else { 0u64 }
+    let key = Key { a: x ^ flip, b: y ^ flip, at }
+    if limit is .Some(l) { if !before(key, l) { return } }
+    a.keys.push(key)
+}
+
+/// Answers for the rows that start inside block `b`.
+priv fn probe(q: Query, r: Rows, d: [u8], b: u64, limit: Option<Key>) -> Answer {
+    let a = Answer {}
+    let stop = std.num.min((b + 1) * BLOCK, r.len)
+    let at: u64 = 0
+    if b > 0 {
+        at = b * BLOCK
+        if d[at - 1] != 10u8 || r.inside[b] {
+            at = std.num.min(row_end_from(d, at, r.inside[b], r.quoted) + 1, r.len)
+        }
+    } else if q.header {
+        at = std.num.min(r.end(d, 0) + 1, r.len)
+    }
+    let needle = q.needle.view_of()
+    if needle.len == 0 {
+        while at < stop {
+            let e = r.end(d, at)
+            take(mut a, q, d, at, e, limit)
+            at = e + 1
+        }
+        return a
+    }
+    // The last row that starts here may run on into the next block.
+    let last = std.num.min(row_end_from(d, stop, if b + 1 < r.inside.len() { r.inside[b + 1] } else { false }, r.quoted), r.len)
+    while at < stop {
+        let m = seek(d, at, last, needle, q.pivot)
+        if m == last { break }
+        let e = r.end(d, at)
+        while e < m { at = e + 1; e = r.end(d, at) }
+        if at >= stop { break }
+        if m + needle.len <= e { take(mut a, q, d, at, e, limit) }
+        at = e + 1
+    }
+    a
+}
+
+/// Runs the query over the next `want` blocks on every core, in file order.
+pub fn Answer.scan(mut a: Answer, q: Query, r: Rows, d: [u8], want: u64) needs { std.tasks.Tasks } {
+    let to = std.num.min(a.next + want, r.scanned())
+    if a.next >= to { return }
+    let ids = Vec.with_capacity<u64>(to - a.next)
+    for b in a.next..to { ids.push(b) }
+    let limit = a.limit
+    let parts = std.tasks.par_map(ids.view_of(), |b: u64| -> Answer { probe(q, r, d, b, limit) })
+    for p in parts {
+        a.rows += p.rows
+        if p.filled > 0 {
+            if a.filled == 0 || p.min < a.min { a.min = p.min }
+            if a.filled == 0 || p.max > a.max { a.max = p.max }
+        }
+        a.filled += p.filled
+        a.sum += p.sum
+        for i in 0..BINS { a.bins[i] += p.bins[i] }
+        if a.hits.len() < MAX_HITS { a.hits.append_copy(p.hits) }
+        a.keys.append_copy(p.keys)
+    }
+    a.next = to
+    if a.keys.len() > 2 * KEEP { a.rank() }
+}
+
+/// Puts the kept rows in order and drops the ones that can no longer make the list.
+pub fn Answer.rank(mut a: Answer) {
+    a.keys.sort_by(order)
+    if a.keys.len() >= KEEP {
+        a.keys.truncate(KEEP)
+        a.limit = .Some(a.keys[KEEP - 1])
+    }
+}
+
+/// Settles rows whose first 16 letters tie, once every row has been seen.
+pub fn Answer.settle(mut a: Answer, q: Query, r: Rows, d: [u8]) {
+    let .Some(col) = q.col else { return }
+    if q.numeric { a.rank(); return }
+    a.keys.sort_by(|x: Key, y: Key| -> std.Ordering {
+        if x.a != y.a || x.b != y.b { return order(x, y) }
+        let s = nth(d, x.at, r.end(d, x.at), q.delim, col)
+        let t = nth(d, y.at, r.end(d, y.at), q.delim, col)
+        let o = std.bytes.cmp(d[s.from..s.to], d[t.from..t.to])
+        if o is .Equal { return order(x, y) }
+        if q.desc { o.reverse() } else { o }
+    })
+}

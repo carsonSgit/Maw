@@ -1,0 +1,416 @@
+namespace maw
+
+const SAMPLE: u64 = 200
+const HEX_WIDTH: u64 = 16
+
+/// The open file and every pass running over it. Nothing here waits: `work` does a few
+/// milliseconds and returns, and `fill` hands the window only the rows it can show.
+pub linear struct Doc {
+    pub map: std.ReadMap
+    pub other: std.ReadMap
+    pub changes: Option<Vec<Change>> = .None
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    pub kind: Kind = Kind.Empty
+    pub rows: Rows = Rows.new(0, false)
+    pub delim: u8 = 44u8
+    pub header: bool = false
+    pub cols: Vec<Col> = []
+    pub lang: str = ""
+    pub query: Query = Query {}
+    pub answer: Answer = Answer {}
+    pub pace: u64 = 32
+    pub ranked: u64 = 0
+    pub settled: bool = true
+}
+
+pub fn Doc.empty() -> Doc { Doc { map: std.ReadMap.empty(), other: std.ReadMap.empty() } }
+
+pub fn Doc.close(move doc: Doc) {
+    let Doc { map, other, .. } = move doc
+    let _ = try std.ReadMap.close(move map)
+    let _ = try std.ReadMap.close(move other)
+}
+
+pub fn ending(name: str) -> str {
+    match std.path.extension_view_in(.Posix, name) { .Some(e) => std.text.ascii_lower_str(e.to_owned()), .None => "" }
+}
+
+priv fn is_one_of(e: str, list: str) -> bool { e != "" && " $list ".contains(" $e ") }
+
+pub fn kind_of(name: str, d: [u8]) -> Option<Kind> {
+    let e = ending(name)
+    if is_one_of(e, "png jpg jpeg gif heic heif webp tif tiff bmp ico icns avif raw cr2 cr3 nef arw dng orf rw2 psd") { return .Some(.Picture) }
+    if d.len > 4 && d[0] == 37u8 && d[1] == 80u8 && d[2] == 68u8 && d[3] == 70u8 { return .Some(.Pdf) }
+    let head = d[0..std.num.min(d.len, 8192)]
+    let whole = std.bytes.utf8_safe_prefix_len(head, head.len)
+    if std.bytes.find_byte(head, 0, head.len, 0u8) < head.len || !std.bytes.is_valid_utf8_range(head, 0, whole) { return .None }
+    .Some(if is_one_of(e, "csv tsv tab psv") { .Table } else { .Text })
+}
+
+pub fn Doc.open(move map: std.ReadMap, name: str, kind: Kind) -> Doc {
+    let doc = Doc { map: move map, other: std.ReadMap.empty(), kind }
+    let len = doc.map.len()
+    if kind is .Table { doc.study() }
+    doc.lang = ending(name)
+    doc.rows = Rows.new(len, kind is .Table)
+    move doc
+}
+
+/// Works out the delimiter, header and column types from the first rows.
+priv fn Doc.study(mut doc: Doc) {
+    let d = doc.map.view_of()
+    let first = row_end_from(d, 0, false, true)
+    let most: u64 = 0
+    for c in [44u8, 9u8, 59u8, 124u8] {
+        let n = std.bytes.count_byte(d[0..first], c)
+        if n > most { most = n; doc.delim = c }
+    }
+    let names: Vec<Span> = []
+    split(d, 0, first, doc.delim, mut names)
+    let wide = Vec.with_capacity<u64>(names.len())
+    let filled = Vec.with_capacity<u64>(names.len())
+    let numeric = Vec.with_capacity<u64>(names.len())
+    doc.header = d.len > first
+    for s in names {
+        let is_number = number(d[s.from..s.to]) is .Some(_)
+        if is_number || s.from == s.to { doc.header = false }
+        wide.push(0)
+        filled.push(0)
+        numeric.push(0)
+    }
+    let at = if doc.header { first + 1 } else { 0u64 }
+    let cells: Vec<Span> = []
+    for _ in 0..SAMPLE {
+        if at >= d.len { break }
+        let end = row_end_from(d, at, false, true)
+        split(d, at, end, doc.delim, mut cells)
+        for i in 0..std.num.min(cells.len(), names.len()) {
+            let s = cells[i]
+            wide[i] = std.num.max(wide[i], s.to - s.from)
+            if s.to > s.from {
+                filled[i] += 1
+                if number(d[s.from..s.to]) is .Some(_) { numeric[i] += 1 }
+            }
+        }
+        at = end + 1
+    }
+    doc.cols = []
+    for i in 0..names.len() {
+        let name = if doc.header { say(d, names[i].from, names[i].to) } else { "Column ${i + 1}" }
+        let chars = std.num.max(wide[i], name.len() + 3).to_f32()
+        doc.cols.push(Col {
+            name
+            width: std.num.max(std.num.min(chars * CHAR + 26.0, 340.0), 76.0)
+            numeric: filled[i] > 0 && numeric[i] * 10 >= filled[i] * 9
+        })
+    }
+}
+
+/// Text that can be drawn: one line, no control characters, never invalid.
+pub fn say(d: [u8], from: u64, to: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(to - from)
+    for i in from..to { b.push_byte(if d[i] < 32u8 { 32u8 } else { d[i] }) }
+    std.bytes.Bytes.into_str_lossy(move b)
+}
+
+/// Shows what changed between the open file and a newer one.
+pub fn Doc.against(mut doc: Doc, move newer: std.ReadMap) {
+    let old = std.mem.replace(mut doc.other, move newer)
+    let _ = try std.ReadMap.close(move old)
+    let changes = compare(doc.map.view_of(), doc.other.view_of(), doc.kind is .Table, doc.header)
+    doc.added = 0
+    doc.removed = 0
+    for c in changes {
+        if c.side is .Added { doc.added += 1 }
+        if c.side is .Removed { doc.removed += 1 }
+    }
+    doc.changes = .Some(move changes)
+}
+
+/// Starts the passes that the window's search and sort ask for.
+pub fn Doc.ask(mut doc: Doc, app: App) {
+    let needle = std.bytes.of_str(std.text.ascii_lower_str(app.query))
+    let q = Query { pivot: pivot_of(needle.view_of()), needle, delim: doc.delim, header: doc.header && doc.kind is .Table, desc: app.desc }
+    if app.sort is .Some(col) && col < doc.cols.len() {
+        q.col = .Some(col)
+        q.numeric = doc.cols[col].numeric
+        doc.gauge(mut q, col)
+    }
+    doc.query = move q
+    doc.answer = Answer {}
+    doc.settled = doc.query.is_idle()
+}
+
+/// Reads rows spread across the file to set the chart's range, or its most common values.
+priv fn Doc.gauge(doc: Doc, mut q: Query, col: u64) {
+    let d = doc.map.view_of()
+    let known = std.num.min(doc.rows.scanned() * BLOCK, d.len)
+    let values: Vec<f64> = []
+    let words: Map<str, u64> = Map.new()
+    for i in 0..2000u64 {
+        let seen = doc.rows.count(d)
+        if seen < 2 { break }
+        let at = doc.rows.start(d, 1 + i * (seen - 1) / 2000)
+        if at >= known { break }
+        let s = nth(d, at, doc.rows.end(d, at), doc.delim, col)
+        if q.numeric {
+            if number(d[s.from..s.to]) is .Some(v) { values.push(v) }
+        } else if s.to > s.from {
+            let w = say(d, s.from, std.num.min(s.to, s.from + 200))
+            words.insert(w.clone(), (words.get(w) ?? 0) + 1)
+        }
+    }
+    if values.len() > 0 {
+        values.sort_by(|a: f64, b: f64| -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+        q.lo = values[values.len() / 100]
+        q.hi = values[values.len() - 1 - values.len() / 100]
+        let whole = true
+        for v in values { if v.floor() != v { whole = false; break } }
+        if whole && q.hi - q.lo < BINS.to_f64() { q.hi = q.lo + BINS.to_f64() }
+    }
+    let ranked: Vec<Bar> = []
+    words.for_each(|w: str, n: u64| { ranked.push(Bar { label: w.clone(), count: n }) })
+    ranked.sort_by(|a: Bar, b: Bar| -> std.Ordering { b.count.cmp(a.count).then(a.label.cmp(b.label)) })
+    for i in 0..std.num.min(ranked.len(), 10) { q.tops.push(std.bytes.of_str(ranked[i].label)) }
+}
+
+pub fn Doc.is_busy(doc: Doc) -> bool {
+    (doc.kind is .Table | .Text) && (!doc.rows.is_done() || !doc.settled)
+}
+
+/// Moves every pass forward by a few milliseconds.
+pub fn Doc.work(mut doc: Doc) needs { std.tasks.Tasks, std.sys.Clock } {
+    if !doc.is_busy() { return }
+    let d = doc.map.view_of()
+    let t0 = std.sys.Clock.now()
+    if !doc.rows.is_done() { doc.rows.scan(d, doc.pace) }
+    if !doc.settled {
+        doc.answer.scan(doc.query, doc.rows, d, doc.pace)
+        if doc.answer.next == doc.rows.blocks() {
+            doc.answer.settle(doc.query, doc.rows, d)
+            doc.settled = true
+        } else if t0 - doc.ranked > 150000000 {
+            doc.answer.rank()
+            doc.ranked = t0
+        }
+    }
+    let took = std.sys.Clock.now() - t0
+    if took < 4000000 { doc.pace = std.num.min(doc.pace * 2, 4096) }
+    else if took > 9000000 { doc.pace = std.num.max(doc.pace / 2, 8) }
+}
+
+priv fn Doc.shown(doc: Doc) -> u64 {
+    let d = doc.map.view_of()
+    if doc.changes is .Some(all) { return all.len() }
+    if doc.query.col is .Some(_) { return doc.answer.keys.len() }
+    if !doc.query.is_idle() { return doc.answer.hits.len() }
+    let n = doc.rows.count(d)
+    if doc.header && n > 0 { n - 1 } else { n }
+}
+
+/// Copies what the window can show into `app`: the visible rows, the counts and the chart.
+pub fn Doc.fill(doc: Doc, mut app: App) {
+    let d = doc.map.view_of()
+    app.lines.clear()
+    if doc.kind is .Hex {
+        app.count = (d.len + HEX_WIDTH - 1) / HEX_WIDTH
+        app.total = d.len
+        app.settle()
+        let from = app.top.to_u64()
+        for i in from..std.num.min(from + app.span().to_u64() + 2, app.count) { app.lines.push(hex_line(d, i)) }
+        return
+    }
+    if !(doc.kind is .Table | .Text) { return }
+    app.count = doc.shown()
+    app.total = doc.rows.count(d)
+    let blocks = std.num.max(doc.rows.blocks(), 1).to_f32()
+    app.progress = if d.len == 0 { 1.0 } else if doc.query.is_idle() { doc.rows.scanned().to_f32() / blocks } else { doc.answer.next.to_f32() / blocks }
+    if doc.kind is .Table {
+        app.cols = doc.cols.clone()
+        app.wide = app.gutter()
+        for c in doc.cols { app.wide += c.width }
+    } else { app.wide = 100000.0 }
+    if app.goto is .Some(n) && n < app.count {
+        app.top = std.num.max(n.to_f64() - app.span() / 3.0, 0.0)
+        app.cursor = n + 1
+        app.goto = .None
+    }
+    app.settle()
+    app.found = if doc.query.needle.is_empty() { "" } else { commas(doc.answer.rows) }
+    if doc.changes is .Some(all) { doc.fill_changes(mut app, all) } else { doc.fill_lines(mut app, d) }
+    if doc.query.col is .Some(col) { app.panel = doc.chart(col) }
+}
+
+priv fn Doc.fill_lines(doc: Doc, mut app: App, d: [u8]) {
+    let first = app.top.to_u64()
+    let last = std.num.min(first + app.span().to_u64() + 2, app.count)
+    let skip: u64 = if doc.header { 1 } else { 0 }
+    let at = if doc.query.is_idle() { doc.rows.start(d, first + skip) } else { 0u64 }
+    let needle = doc.query.needle.view_of()
+    let spans: Vec<Span> = []
+    let lexer = syntax.start(doc.lang)
+    let runs: Vec<syntax.Span> = []
+    let warm = at
+    if doc.kind is .Text && doc.query.is_idle() && first > 0 {
+        let back = first - std.num.min(first, 120)
+        warm = doc.rows.start(d, back)
+        while warm < at {
+            let e = doc.rows.end(d, warm)
+            syntax.lex_line(mut lexer, say(d, warm, std.num.min(e, warm + 2000)), mut runs)
+            warm = e + 1
+        }
+    }
+    for i in first..last {
+        if doc.query.col is .Some(_) { at = doc.answer.keys[i].at }
+        else if !doc.query.is_idle() { at = doc.answer.hits[i] }
+        let end = doc.rows.end(d, at)
+        let place = if doc.query.is_idle() { i } else { doc.rows.row_at(d, at) - skip }
+        let line = Line { number: place, cells: [] }
+        if doc.kind is .Table {
+            split(d, at, end, doc.delim, mut spans)
+            for s in spans {
+                let text = say(d, s.from, std.num.min(s.to, s.from + 240)).replace("\"\"", "\"")
+                let pieces = cut(text, needle, doc.query.pivot, [])
+                line.cells.push(Cell { text, pieces })
+            }
+        } else {
+            let shift = std.bytes.utf8_safe_prefix_len(d[at..end], std.num.min((app.left / CHAR).to_u64(), end - at))
+            let text = say(d, at + shift, std.num.min(end, at + shift + 600))
+            runs.clear()
+            if shift == 0 { syntax.lex_line(mut lexer, text, mut runs) }
+            let pieces = cut(text, needle, doc.query.pivot, runs.view_of())
+            line.cells.push(Cell { text, pieces })
+        }
+        app.lines.push(move line)
+        at = end + 1
+    }
+}
+
+priv fn Doc.fill_changes(doc: Doc, mut app: App, all: Vec<Change>) {
+    let first = app.top.to_u64()
+    let quoted = doc.kind is .Table
+    for i in first..std.num.min(first + app.span().to_u64() + 2, app.count) {
+        let c = all[i]
+        if c.side is .Gap { app.lines.push(Line { number: c.number, cells: [], side: .Gap }); continue }
+        let d = if c.side is .Removed { doc.map.view_of() } else { doc.other.view_of() }
+        let end = row_end_from(d, c.at, false, quoted)
+        let m = if c.side is .Removed { doc.other.view_of() } else { doc.map.view_of() }
+        let mate: u64 = if c.mate > 0 { c.mate - 1 } else { 0 }
+        let mate_end = if c.mate > 0 { row_end_from(m, mate, false, quoted) } else { 0u64 }
+        let line = Line { number: c.number, cells: [], side: c.side }
+        if quoted {
+            let spans: Vec<Span> = []
+            let others: Vec<Span> = []
+            split(d, c.at, end, doc.delim, mut spans)
+            if c.mate > 0 { split(m, mate, mate_end, doc.delim, mut others) }
+            for k in 0..spans.len() {
+                let s = spans[k]
+                let text = say(d, s.from, std.num.min(s.to, s.from + 240)).replace("\"\"", "\"")
+                let same = c.mate == 0 || (k < others.len() && std.bytes.eq(d[s.from..s.to], m[others[k].from..others[k].to]))
+                let pieces: Vec<Piece> = [Piece { from: 0, to: text.len(), tag: if same { 0u8 } else { HIT } }]
+                line.cells.push(Cell { text, pieces })
+            }
+        } else {
+            let text = say(d, c.at, std.num.min(end, c.at + 600))
+            let pieces: Vec<Piece> = [Piece { from: 0, to: text.len(), tag: 0u8 }]
+            if c.mate > 0 {
+                let mate_text = std.bytes.of_str(say(m, mate, std.num.min(mate_end, mate + 600)))
+                let part = changed_part(std.bytes.of_str(text).view_of(), mate_text.view_of())
+                if part.to > part.from && part.to - part.from < text.len() {
+                    pieces = [Piece { from: 0, to: part.from, tag: 0u8 }, Piece { from: part.from, to: part.to, tag: HIT }, Piece { from: part.to, to: text.len(), tag: 0u8 }]
+                }
+            }
+            line.cells.push(Cell { text, pieces })
+        }
+        app.lines.push(move line)
+    }
+}
+
+pub const HIT: u8 = 128u8
+
+/// Splits a line where its color or a search match changes.
+pub fn cut(text: str, needle: [u8], pivot: u64, runs: [syntax.Span]) -> Vec<Piece> {
+    let b = std.bytes.of_str(text)
+    let tags = std.Vec.filled<u8>(b.len(), 0u8)
+    for r in runs { for i in r.start..std.num.min(r.end, tags.len()) { tags[i] = tone_tag(r.tone) } }
+    if needle.len > 0 {
+        let at: u64 = 0
+        loop {
+            at = seek(b.view_of(), at, b.len(), needle, pivot)
+            if at >= b.len() { break }
+            for i in at..at + needle.len { tags[i] = tags[i] | HIT }
+            at += needle.len
+        }
+    }
+    let out: Vec<Piece> = []
+    let from: u64 = 0
+    for i in 1..tags.len() + 1 {
+        if i == tags.len() || tags[i] != tags[from] {
+            if from < tags.len() { out.push(Piece { from, to: i, tag: tags[from] }) }
+            from = i
+        }
+    }
+    out
+}
+
+priv fn tone_tag(t: syntax.Tone) -> u8 {
+    match t {
+        .Keyword => 1u8
+        .StringLit => 2u8
+        .Comment => 3u8
+        .Number | .Constant => 4u8
+        .Type => 5u8
+        .Function => 6u8
+        .Property => 7u8
+        .Addition => 8u8
+        .Deletion => 9u8
+        _ => 0u8
+    }
+}
+
+priv fn hex_line(d: [u8], row: u64) -> Line {
+    let at = row * HEX_WIDTH
+    let digits = std.bytes.of_str("0123456789abcdef")
+    let hex = std.bytes.Bytes.new()
+    let plain = std.bytes.Bytes.new()
+    for i in at..std.num.min(at + HEX_WIDTH, d.len) {
+        let c = d[i]
+        hex.push_byte(digits[(c >> 4).to_u64()])
+        hex.push_byte(digits[(c & 15u8).to_u64()])
+        hex.push_byte(32u8)
+        if i % 8 == 7 { hex.push_byte(32u8) }
+        plain.push_byte(if c >= 32u8 && c < 127u8 { c } else { 46u8 })
+    }
+    let a = std.bytes.Bytes.into_str_lossy(move hex)
+    let b = std.bytes.Bytes.into_str_lossy(move plain)
+    Line { number: at, cells: [
+        Cell { pieces: cut(a, [], 0, []), text: a }
+        Cell { pieces: cut(b, [], 0, []), text: b }
+    ] }
+}
+
+priv fn Doc.chart(doc: Doc, col: u64) -> Panel {
+    let a = doc.answer
+    let q = doc.query
+    let p = Panel { title: doc.cols[col].name.clone() }
+    if q.numeric {
+        for i in 0..BINS { p.bars.push(Bar { label: "", count: a.bins[i] }) }
+        p.from = figure(q.lo)
+        p.to = if a.max > q.hi { "${figure(q.hi)} and up" } else { figure(q.hi) }
+        if a.filled > 0 {
+            p.facts.push(Fact { label: "Smallest", value: figure(a.min) })
+            p.facts.push(Fact { label: "Average", value: figure(a.sum / a.filled.to_f64()) })
+            p.facts.push(Fact { label: "Largest", value: figure(a.max) })
+            p.facts.push(Fact { label: "Total", value: figure(a.sum) })
+        }
+    } else {
+        for i in 0..q.tops.len() {
+            p.bars.push(Bar { label: say(q.tops[i].view_of(), 0, q.tops[i].len()), count: a.bins[i] })
+        }
+        p.bars.sort_by(|x: Bar, y: Bar| -> std.Ordering { y.count.cmp(x.count) })
+    }
+    p.facts.push(Fact { label: "Filled in", value: commas(a.filled) })
+    if a.rows > a.filled { p.facts.push(Fact { label: "Empty", value: commas(a.rows - a.filled) }) }
+    p
+}

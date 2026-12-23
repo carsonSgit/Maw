@@ -1,0 +1,46 @@
+namespace maw
+
+priv fn sample(rows: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for i in 0..rows {
+        b.push_str("$i,\"note, with\nbreak and \"\"quote\"\" $i\",${i * 7}\n")
+    }
+    b
+}
+
+test "rows with quoted newlines land on the same offsets as a plain walk" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let b = sample(30000)
+        let d = b.view_of()
+        let r = Rows.new(d.len, true)
+        while !r.is_done() { r.scan(d, 2) }
+        assert r.blocks() > 3
+        assert r.count(d) == 30000
+        let at: u64 = 0
+        for i in 0..30000u64 {
+            if i % 97 == 0 {
+                assert r.start(d, i) == at
+                assert r.row_at(d, at + 3) == i
+            }
+            at = r.end(d, at) + 1
+        }
+        assert at == d.len
+    }
+}
+
+test "a last row with no newline still counts" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let b = std.bytes.of_str("a\nb\nc")
+        let r = Rows.new(b.len(), false)
+        r.scan(b.view_of(), 1)
+        assert r.count(b.view_of()) == 3
+        assert r.start(b.view_of(), 2) == 4
+    }
+}
+
+test "an empty file has no rows" {
+    let b: Vec<u8> = []
+    let r = Rows.new(0, false)
+    assert r.is_done()
+    assert r.count(b.view_of()) == 0
+}

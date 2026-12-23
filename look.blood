@@ -1,0 +1,469 @@
+namespace maw
+
+@derive(Copy)
+pub struct Ink {
+    pub bg: ui.Color
+    pub raised: ui.Color
+    pub line: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    pub accent: ui.Color
+    pub hover: ui.Color
+    pub hit: ui.Color
+    pub hit_text: ui.Color
+    pub added: ui.Color
+    pub added_word: ui.Color
+    pub removed: ui.Color
+    pub removed_word: ui.Color
+}
+
+priv fn hue(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn ink(dark: bool) -> Ink {
+    if dark {
+        Ink {
+            bg: hue(0x1A1A1C), raised: hue(0x232326), line: hue(0x303034)
+            text: hue(0xEDEDEF), muted: hue(0x9B9BA3), faint: hue(0x62626B), accent: hue(0xFFB54A)
+            hover: hue(0x27272A), hit: hue(0xFFB54A), hit_text: hue(0x1A1A1C)
+            added: hue(0x1B2E22), added_word: hue(0x2F6B43), removed: hue(0x361F21), removed_word: hue(0x8A3438)
+        }
+    } else {
+        Ink {
+            bg: hue(0xFFFFFF), raised: hue(0xF6F6F7), line: hue(0xE4E4E7)
+            text: hue(0x1D1D20), muted: hue(0x6C6C74), faint: hue(0xA3A3AB), accent: hue(0xD9780A)
+            hover: hue(0xF1F1F3), hit: hue(0xFFD27A), hit_text: hue(0x1D1D20)
+            added: hue(0xE6F7EA), added_word: hue(0xA9E5B9), removed: hue(0xFDEBEC), removed_word: hue(0xF8BFC3)
+        }
+    }
+}
+
+priv fn tone(c: Ink, dark: bool, tag: u8) -> ui.Color {
+    let pair: (u32, u32) = match tag {
+        1u8 => (0xFF7AB2, 0xAD3DA4)
+        2u8 => (0xFF9D7A, 0xC4301C)
+        3u8 => (0x7F8C98, 0x707F8C)
+        4u8 => (0xD9C97C, 0x2A35CF)
+        5u8 => (0x7FD6E8, 0x0B6E86)
+        6u8 => (0xA5D98F, 0x2F6F3E)
+        7u8 => (0x8CC4FF, 0x1F5FBF)
+        8u8 => (0x7FD88F, 0x1E7D34)
+        9u8 => (0xFF8585, 0xC02B2B)
+        _ => return c.text
+    }
+    hue(if dark { pair.0 } else { pair.1 })
+}
+
+priv const ROW_FONT: f32 = 12.5
+priv const CODE_FONT: f32 = 12.0
+
+/// Places a box at any point of its parent, off the left and top edges included.
+priv fn place(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    if x + w <= 0.0 { return }
+    v.list(key, ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first: 0, end: 1, anchor: 0, top: y, sticky: .None, count: 1 }) { v =>
+        v.row_ix(0, ui.Box { w: .Fixed { pt: x + w }, h: .Fixed { pt: h }, justify: .End, snap: true }) { v =>
+            v.stack("at", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, snap: true }) { v => body(mut v) }
+        }
+    }
+}
+
+priv fn cell(mut v: ui.View<Msg>, s: App, c: Ink, key: str, it: Cell, font: ui.Font, w: ui.Sizing, right: bool, dim: bool, side: Side) {
+    let base = if dim { c.muted } else { c.text }
+    if it.pieces.len() <= 1 {
+        let tag = if it.pieces.len() == 1 { it.pieces[0].tag } else { 0u8 }
+        if tag & HIT == 0u8 {
+            let color = if tag == 0u8 { base } else { tone(c, s.dark, tag) }
+            let style = v.style(ui.Style { font, color: .Some(color), text_align: .Some(if right { .Right } else { .Left }), clip_children: true })
+            v.text_box(key, it.text, w, .Hug, style)
+            return
+        }
+    }
+    v.row(key, ui.Box { w, h: .Hug, justify: if right { .End } else { .Start }, style: v.style(ui.Style { clip_children: true }) }) { v =>
+        for i in 0..it.pieces.len() {
+            let p = it.pieces[i]
+            let hit = p.tag & HIT != 0u8
+            let tag = p.tag & 127u8
+            let color = if hit && side is .Same { c.hit_text } else if tag == 0u8 { base } else { tone(c, s.dark, tag) }
+            let style = v.style(ui.Style { font, color: .Some(color) })
+            if hit {
+                v.row_ix(i, ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(if side is .Added { c.added_word } else if side is .Removed { c.removed_word } else { c.hit }), radius: 2.5 }) }) { v => v.text("p", it.text[p.from..p.to], style) }
+            } else { v.text("p$i", it.text[p.from..p.to], style) }
+        }
+    }
+}
+
+priv fn rule(mut v: ui.View<Msg>, key: str, c: Ink) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c.line) }) })
+}
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let c = ink(s.dark)
+    keys(s, mut v)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(c.bg) }) }) { v =>
+        v.col("window", ui.Box { w: .Fill, h: .Fill }) { v =>
+            bar(s, mut v, c)
+            v.row("body", ui.Box { w: .Fill, h: .Fill }) { v =>
+                v.col("content", ui.Box { w: .Fixed { pt: s.body_w() }, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+                    match s.kind {
+                        .Empty => empty(s, mut v, c)
+                        .Table | .Text | .Hex => rows(s, mut v, c)
+                        .Picture | .Pdf => shots(s, mut v, c)
+                    }
+                }
+                v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+                    match e.kind {
+                        .Wheel { dx, dy, .. } => {
+                            if e.mods.cmd { .Send(Msg.Zoom { by: if dy < 0.0 { 1.06 } else { 0.94 } }) }
+                            else if e.mods.shift && dx == 0.0 { .Send(Msg.Wheel { dx: dy, dy: 0.0 }) }
+                            else { .Send(Msg.Wheel { dx, dy }) }
+                        }
+                        _ => .Pass
+                    }
+                })
+                if s.sort is .Some(_) { panel(s, mut v, c) }
+            }
+        }
+        scrollbar(s, mut v, c)
+        if s.strip > 0 { strip(s, mut v, c) }
+    }
+}
+
+priv fn keys(s: App, mut v: ui.View<Msg>) {
+    let page = s.span() * 0.9
+    let none = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Down, none, Msg.Move { rows: 1.0 })
+    v.key(.Up, none, Msg.Move { rows: -1.0 })
+    v.key(.PageDown, none, Msg.Drag { share: share_at(s, page) })
+    v.key(.PageUp, none, Msg.Drag { share: share_at(s, -page) })
+    v.key(.Home, none, Msg.Drag { share: 0.0 })
+    v.key(.End, none, Msg.Drag { share: 1.0 })
+    v.key(.Up, cmd, Msg.Drag { share: 0.0 })
+    v.key(.Down, cmd, Msg.Drag { share: 1.0 })
+    v.key(.Escape, none, Msg.Back)
+    v.key(.Enter, none, Msg.Accept)
+    v.key(.Char { ch: 111u32 }, cmd, Msg.Choose)
+    v.key(.Char { ch: 61u32 }, cmd, Msg.Zoom { by: 1.25 })
+    v.key(.Char { ch: 45u32 }, cmd, Msg.Zoom { by: 0.8 })
+    v.key(.Char { ch: 48u32 }, cmd, Msg.Zoom { by: 0.0 })
+    if s.query == "" {
+        v.key(.Left, none, Msg.Step { by: -1 })
+        v.key(.Right, none, Msg.Step { by: 1 })
+    }
+}
+
+priv fn share_at(s: App, by: f64) -> f64 {
+    let most = s.limit()
+    if most <= 0.0 { 0.0 } else { std.num.max(std.num.min((s.top + by) / most, 1.0), 0.0) }
+}
+
+priv fn bar(s: App, mut v: ui.View<Msg>, c: Ink) {
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR - 1.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 94.0, right: 14.0 } }) { v =>
+        let bold = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(c.text) })
+        v.text("name", s.name, bold)
+        if s.other != "" {
+            v.system_symbol("to", "arrow.right", 13.0, 10.5, 5u8, ui.IconTint.Color { color: c.muted })
+            v.text("other", name_of(s.other), bold)
+        }
+        v.text("note", s.note, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c.muted) }))
+        v.space()
+        if s.other != "" {
+            v.row("done", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0 }
+                style: v.style(ui.Style { bg: .Some(c.raised), hover_bg: .Some(c.line), border: .Some(c.line), border_w: 1.0, radius: 8.0, squircle: true }) }) { v =>
+                v.on_click(Msg.Back)
+                v.text("say", "Done", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(c.text) }))
+            }
+        } else if s.kind is .Table | .Text | .Pdf {
+            let edge = if s.query == "" { c.line } else { c.accent }
+            v.row("search", ui.Box { w: .Fixed { pt: 300.0 }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 11.0 }
+                style: v.style(ui.Style { bg: .Some(c.raised), border: .Some(edge), border_w: 1.0, radius: 8.0, squircle: true }) }) { v =>
+                v.system_symbol("glass", "magnifyingglass", 14.0, 11.5, 5u8, ui.IconTint.Color { color: c.muted })
+                v.stack("box", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 } }) { v =>
+                    if s.query == "" {
+                        v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 9.0 } }) { v =>
+                            v.text("say", "Type to search", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(c.faint) }))
+                        }
+                    }
+                    v.field("query", "", s.query, ui.FieldSpec {
+                        h: .Fixed { pt: 28.0 }
+                        style: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(c.text), bg: .Some(ui.Color.clear()) })
+                    }, |move t: str| -> Msg { Msg.Type { text: t } })
+                }
+                if s.query != "" {
+                    v.text("found", s.found, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c.accent) }))
+                }
+            }
+        }
+    }
+    v.stack("edge", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { v =>
+        rule(mut v, "line", c)
+        if s.progress < 1.0 {
+            v.rect("done", ui.Box { w: .Fixed { pt: s.w * s.progress }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c.accent) }) })
+        }
+    }
+}
+
+/// Puts typing back in the search box. Never during a press: moving focus then cancels the click.
+pub fn keep_typing(mut w: ui.Scene<Msg>, mut app: App) {
+    if w.focused() == search_box() || !w.pressed().is_none() || w.is_dragging() { return }
+    w.input(mut app, ui.Input.Focus { id: search_box() })
+}
+
+priv fn search_box() -> ui.Id { ui.Id.root().child("root").child("window").child("bar").child("search").child("box").child("query") }
+
+priv fn empty(s: App, mut v: ui.View<Msg>, c: Ink) {
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { v =>
+        v.text("lead", if s.name == "" { "Drop any file here" } else { "This file can't be opened" }, v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD), color: .Some(c.text) }))
+        v.text("hint", if s.name == "" { "Or press Command O to choose one" } else { "Press Command O to choose another" }, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(c.muted) }))
+    }
+}
+
+priv fn rows(s: App, mut v: ui.View<Msg>, c: Ink) {
+    let gutter = s.gutter()
+    let from: u64 = 0
+    let slip = s.left
+    if s.kind is .Table {
+        while from + 1 < s.cols.len() && slip >= s.cols[from].width { slip -= s.cols[from].width; from += 1 }
+        header(s, mut v, c, from, slip)
+    }
+    if s.count == 0 && s.progress >= 1.0 {
+        v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+            v.text("say", if s.other != "" { "These files are the same" } else if s.query == "" { "This file is empty" } else { "Nothing matches" }, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(c.muted) }))
+        }
+        return
+    }
+    let first = s.top.to_u64()
+    let at = ui.ListAt { first, end: first + s.lines.len(), anchor: first, top: -((s.top - first.to_f64()).to_f32() * s.row_h()), sticky: .None, count: s.count }
+    let num = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO), color: .Some(c.faint), text_align: .Some(.Right) })
+    let num_on = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO), color: .Some(c.accent), text_align: .Some(.Right) })
+    let plain = v.style(ui.Style { hover_bg: .Some(c.hover), clip_children: true })
+    let marked = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(c.accent, 0.13)), clip_children: true })
+    let added = v.style(ui.Style { bg: .Some(c.added), clip_children: true })
+    let removed = v.style(ui.Style { bg: .Some(c.removed), clip_children: true })
+    let sign = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c.muted), text_align: .Some(.Center) })
+    v.list("rows", ui.Box { w: .Fill, h: .Fill }, at) { v =>
+        for i in 0..s.lines.len() {
+            let line = s.lines[i]
+            let on = s.cursor == line.number + 1
+            let side = line.side
+            if side is .Gap {
+                v.row_ix(first + i, ui.Box { w: .Fill, h: .Fixed { pt: s.row_h() }, align: .Center, snap: true, pad: ui.Insets { left: gutter }, style: v.style(ui.Style { bg: .Some(c.raised) }) }) { v =>
+                    v.text("gap", "${commas(line.number)} unchanged ${if s.kind is .Table { "row" } else { "line" }}${if line.number == 1 { "" } else { "s" }}", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c.muted) }))
+                }
+                continue
+            }
+            let base = if on { marked } else if side is .Added { added } else if side is .Removed { removed } else { plain }
+            v.row_ix(first + i, ui.Box { w: .Fill, h: .Fixed { pt: s.row_h() }, align: .Center, snap: true, style: base }) { v =>
+                if s.query != "" || s.sort is .Some(_) { v.on_click(Msg.Pick { number: line.number }) }
+                let label = if s.kind is .Hex { "${line.number}" } else { commas(line.number + 1) }
+                v.text_box("n", label, .Fixed { pt: gutter - 16.0 }, .Hug, if on { num_on } else { num })
+                v.text_box("sign", if side is .Added { "+" } else if side is .Removed { "-" } else { "" }, .Fixed { pt: 16.0 }, .Hug, sign)
+                if s.kind is .Table { columns(s, mut v, c, from, slip, .Some(i)) }
+                else {
+                    for k in 0..line.cells.len() {
+                        let wide: ui.Sizing = if s.kind is .Hex { .Hug } else { .Fixed { pt: 8000.0 } }
+                        cell(mut v, s, c, "c$k", line.cells[k], ui.Font.sized(CODE_FONT, ui.FACE_MONO), wide, false, k == 1, line.side)
+                        if k == 0 && s.kind is .Hex { v.spacer("mid", .Fixed { pt: 18.0 }, .Fixed { pt: 1.0 }) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Lays columns side by side, shifted left by `slip` points: the header, or one row's cells.
+priv fn columns(s: App, mut v: ui.View<Msg>, c: Ink, from: u64, slip: f32, line: Option<u64>) {
+    let room = s.body_w() - s.gutter()
+    let total: f32 = 0.0
+    let to = from
+    while to < s.cols.len() && total - slip < room { total += s.cols[to].width; to += 1 }
+    v.stack("track", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { v =>
+        v.row("slide", ui.Box { w: .Fixed { pt: total - slip }, h: .Fill, justify: .End, snap: true }) { v =>
+            v.row("cols", ui.Box { w: .Fixed { pt: total }, h: .Fill, align: .Center, snap: true }) { v =>
+                for k in from..to {
+                    if line is .Some(l) { value(s, mut v, c, k, s.lines[l]) } else { heading(s, mut v, c, k) }
+                }
+            }
+        }
+    }
+}
+
+priv fn value(s: App, mut v: ui.View<Msg>, c: Ink, k: u64, line: Line) {
+    let col = s.cols[k]
+    v.row_ix(k, ui.Box { w: .Fixed { pt: col.width }, h: .Hug, pad: ui.Insets { left: 10.0, right: 10.0 } }) { v =>
+        if k < line.cells.len() {
+            let font = if col.numeric { ui.Font.sized(ROW_FONT - 0.5, ui.FACE_TABULAR_MONO) } else { ui.Font.sized(ROW_FONT, ui.FACE_REGULAR) }
+            cell(mut v, s, c, "t", line.cells[k], font, .Fill, col.numeric, false, line.side)
+        }
+    }
+}
+
+priv fn heading(s: App, mut v: ui.View<Msg>, c: Ink, k: u64) {
+    let col = s.cols[k]
+    let on = s.sort is .Some(sorted) && sorted == k
+    let color = if on { c.accent } else { c.muted }
+    v.row_ix(k, ui.Box { w: .Fixed { pt: col.width }, h: .Fill, align: .Center, gap: 4.0
+        justify: if col.numeric { .End } else { .Start }, pad: ui.Insets { left: 10.0, right: 10.0 }
+        style: v.style(ui.Style { hover_bg: .Some(c.line) }) }) { v =>
+        v.on_click(Msg.Sort { col: k })
+        v.text("t", col.name, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(color) }))
+        if on { v.system_symbol("way", if s.desc { "chevron.down" } else { "chevron.up" }, 10.0, 8.5, 7u8, ui.IconTint.Color { color }) }
+    }
+}
+
+priv fn header(s: App, mut v: ui.View<Msg>, c: Ink, from: u64, slip: f32) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD - 1.0 }, style: v.style(ui.Style { bg: .Some(c.raised) }) }) { v =>
+        v.spacer("corner", .Fixed { pt: s.gutter() }, .Fixed { pt: 1.0 })
+        columns(s, mut v, c, from, slip, .None)
+    }
+    rule(mut v, "under", c)
+}
+
+priv fn panel(s: App, mut v: ui.View<Msg>, c: Ink) {
+    let p = s.panel
+    v.row("panel", ui.Box { w: .Fixed { pt: PANEL }, h: .Fill, style: v.style(ui.Style { bg: .Some(c.raised) }) }) { v =>
+        v.rect("side", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c.line) }) })
+        v.col("in", ui.Box { w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets.all(20.0) }) { v =>
+            v.text("title", p.title, v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(c.text) }))
+            let most: u64 = 1
+            for b in p.bars { most = std.num.max(most, b.count) }
+            if p.from != "" {
+                v.row("bars", ui.Box { w: .Fill, h: .Fixed { pt: 120.0 }, gap: 1.5, align: .End }) { v =>
+                    for i in 0..p.bars.len() {
+                        let n = p.bars[i].count
+                        let tall = if n == 0 { 1.0 } else { std.num.max(120.0 * n.to_f32() / most.to_f32(), 2.0) }
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: tall }, style: v.style(ui.Style { bg: .Some(if n == 0 { c.line } else { c.accent }), radius: 1.0 }) }) { _ => }
+                    }
+                }
+                v.row("range", ui.Box { w: .Fill, h: .Hug }) { v =>
+                    let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c.muted) })
+                    v.text("from", p.from, small)
+                    v.space()
+                    v.text("to", p.to, small)
+                }
+            } else {
+                for i in 0..p.bars.len() {
+                    let b = p.bars[i]
+                    v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { v =>
+                        fact(mut v, c, b.label, commas(b.count))
+                        v.rect("bar", ui.Box { w: .Fixed { pt: std.num.max((PANEL - 41.0) * b.count.to_f32() / most.to_f32(), 2.0) }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(c.accent), radius: 2.0 }) })
+                    }
+                }
+            }
+            rule(mut v, "cut", c)
+            for i in 0..p.facts.len() {
+                v.col_at("f", i, ui.Box { w: .Fill, h: .Hug }) { v => fact(mut v, c, p.facts[i].label, p.facts[i].value) }
+            }
+        }
+    }
+}
+
+priv fn fact(mut v: ui.View<Msg>, c: Ink, label: str, value: str) {
+    v.row("fact", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { v =>
+        v.text_box("k", label, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c.muted), clip_children: true }))
+        v.text("v", value, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(c.text) }))
+    }
+}
+
+priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
+    v.stack("shots", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(if s.kind is .Pdf { c.raised } else { c.bg }) }) }) { v =>
+        for i in 0..s.shots.len() {
+            let shot = s.shots[i]
+            place(mut v, "shot${shot.page}", shot.x, shot.y, shot.w, shot.h) { v =>
+                if shot.image is .Some(id) { v.image("px", ui.Size { w: shot.w, h: shot.h }, id) }
+                else if s.kind is .Pdf { v.rect("blank", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)) }) }) }
+                for k in 0..shot.marks.len() {
+                    let m = shot.marks[k]
+                    place(mut v, "m$k", m.x, m.y, m.w, m.h) { v =>
+                        v.rect("hit", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xFFA51F, if s.other == "" { 0.42 } else { 0.2 })), radius: 2.0 }) })
+                    }
+                }
+            }
+            if s.other != "" { newer(s, mut v, c, shot) }
+        }
+        if s.other != "" { wipe(s, mut v, c) }
+    }
+}
+
+/// The new version of a page or picture, showing only to the right of the line.
+priv fn newer(s: App, mut v: ui.View<Msg>, c: Ink, shot: Shot) {
+    let from = std.num.max(s.w * s.wipe, shot.x)
+    let w = shot.x + shot.w - from
+    if w <= 0.0 { return }
+    place(mut v, "new${shot.page}", from, shot.y, w, shot.h) { v => cover(s, mut v, c, shot, from) }
+}
+
+priv fn cover(s: App, mut v: ui.View<Msg>, c: Ink, shot: Shot, from: f32) {
+    v.stack("cover", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(if s.kind is .Pdf { hue(0xFFFFFF) } else { c.bg }), clip_children: true }) }) { v =>
+        if shot.over is .Some(id) {
+            let r = shot.inner
+            place(mut v, "at", shot.x + r.x - from, r.y, r.w, r.h) { v => v.image("px", ui.Size { w: r.w, h: r.h }, id) }
+        }
+        for k in 0..shot.marks.len() {
+            let m = shot.marks[k]
+            place(mut v, "m$k", shot.x + m.x - from, m.y, m.w, m.h) { v =>
+                v.rect("hit", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xFFA51F, 0.2)), radius: 2.0 }) })
+            }
+        }
+    }
+}
+
+priv fn wipe(s: App, mut v: ui.View<Msg>, c: Ink) {
+    let tall = s.body_h()
+    place(mut v, "wipe", s.w * s.wipe - 22.0, 0.0, 44.0, tall) { v => grip(s, mut v, c) }
+}
+
+priv fn grip(s: App, mut v: ui.View<Msg>, c: Ink) {
+    v.stack("grip", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+        v.row("line", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { v =>
+            v.rect("bar", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c.accent) }) })
+        }
+        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+            v.row("knob", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center
+                style: v.style(ui.Style { bg: .Some(c.accent), radius: 17.0, shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: 0.3 }) }) { v =>
+                v.system_symbol("ways", "arrow.left.and.right", 18.0, 14.0, 7u8, ui.IconTint.Color { color: hue(0x1A1A1C) })
+            }
+        }
+        v.rect("hold", ui.Box { w: .Fill, h: .Fill })
+        v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+            if e.kind is .Move { .Some(Msg.Wipe { share: (e.rect.x + 22.0 + e.dx) / s.w }) } else { .None }
+        })
+    }
+}
+
+priv fn scrollbar(s: App, mut v: ui.View<Msg>, c: Ink) {
+    let most = s.limit()
+    if most <= 0.0 { return }
+    let tall = s.body_h()
+    let thumb = std.num.max(tall * (s.span() / (s.span() + most)).to_f32(), 34.0)
+    let y = s.h - tall + (tall - thumb) * (s.top / most).to_f32()
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(c.text, 0.26)), hover_bg: .Some(ui.Color.with_alpha(c.text, 0.45)), radius: 3.0 })
+    v.col("scrollbar", ui.Box { w: .Fixed { pt: s.body_w() - 2.0 }, h: .Fill, align: .End }) { v =>
+        v.spacer("above", .Fixed { pt: 1.0 }, .Fixed { pt: y })
+        v.rect("thumb", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: thumb }, style: shade })
+        v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+            if e.kind is .Move { .Some(Msg.Drag { share: ((e.rect.y + e.dy - s.h + tall) / std.num.max(tall - thumb, 1.0)).to_f64() }) } else { .None }
+        })
+    }
+}
+
+/// The files around this one, while the arrow keys fly through the folder.
+priv fn strip(s: App, mut v: ui.View<Msg>, c: Ink) {
+    v.col("strip", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 26.0 } }) { v =>
+        v.row("tray", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.all(8.0)
+            style: v.style(ui.Style { overlay: true, blocks_input: false, frost: 1.0, bg: .Some(ui.Color.with_alpha(c.raised, 0.82)), border: .Some(c.line), border_w: 1.0
+                radius: 18.0, squircle: true, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.32, fade_enter: true, fade_exit: true }) }) { v =>
+            let n = s.folder.len()
+            let reach = std.num.min((n - 1) / 2, 4)
+            for k in 0..reach * 2 + 1 {
+                let ix = (s.at + n + k - reach) % n
+                let on = ix == s.at
+                v.col_ix(ix, ui.Box { w: .Fixed { pt: if on { 150.0 } else { 56.0 } }, h: .Fixed { pt: 74.0 }, align: .Center, justify: .Center, gap: 6.0
+                    style: v.style(ui.Style { bg: if on { .Some(c.hover) } else { .None }, radius: 11.0, squircle: true, opacity: if on { 1.0 } else { 0.6 }, clip_children: true }) }) { v =>
+                    v.icon("i", std.path.join_in(.Posix, folder_of(s.path), s.folder[ix]), ui.Size { w: 38.0, h: 38.0 }, ui.IconSpec { kind: ui.IconKind.File, tint: ui.IconTint.Native {}, overlay: true })
+                    if on { v.text("n", s.folder[ix], v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(c.text) })) }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,116 @@
+namespace maw
+
+@derive(Copy, Eq)
+pub struct Span { pub from: u64, pub to: u64 }
+
+/// Splits one row into cells, quotes trimmed.
+pub fn split(d: [u8], from: u64, to: u64, delim: u8, mut out: Vec<Span>) {
+    out.clear()
+    let end = if to > from && d[to - 1] == 13u8 { to - 1 } else { to }
+    let at = from
+    loop {
+        let (cell, next) = cell_at(d, at, end, delim)
+        out.push(cell)
+        if next > end { break }
+        at = next
+    }
+}
+
+/// Cell `n` of the row, or an empty span when the row is short.
+pub fn nth(d: [u8], from: u64, to: u64, delim: u8, n: u64) -> Span {
+    let end = if to > from && d[to - 1] == 13u8 { to - 1 } else { to }
+    let at = from
+    for _ in 0..n {
+        let (_, next) = cell_at(d, at, end, delim)
+        if next > end { return Span { from: end, to: end } }
+        at = next
+    }
+    let (cell, _) = cell_at(d, at, end, delim)
+    cell
+}
+
+priv fn cell_at(d: [u8], at: u64, end: u64, delim: u8) -> (Span, u64) {
+    if at >= end || d[at] != 34u8 {
+        let p = std.bytes.find_byte(d, at, end, delim)
+        return (Span { from: at, to: p }, p + 1)
+    }
+    let q = at + 1
+    loop {
+        q = std.bytes.find_byte(d, q, end, 34u8)
+        if q + 1 < end && d[q + 1] == 34u8 { q += 2 } else { break }
+    }
+    let p = if q >= end { end } else { std.bytes.find_byte(d, q, end, delim) }
+    (Span { from: at + 1, to: q }, p + 1)
+}
+
+const POW10: [f64; 16] = [
+    1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0
+    100000000.0, 1000000000.0, 10000000000.0, 100000000000.0
+    1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0
+]
+
+/// The number a cell holds, ignoring a currency sign, thousands commas and a percent sign.
+pub fn number(cell: [u8]) -> Option<f64> {
+    let digits: [u8; 32] = [0u8; 32]
+    let n: u64 = 0
+    let mantissa: u64 = 0
+    let places: u64 = 0
+    let dot = false
+    let plain = true
+    for i in 0..cell.len {
+        let c = cell[i]
+        if c == 44u8 || c == 32u8 || c == 37u8 || c == 36u8 { continue }
+        if n == 32 { return .None }
+        digits[n] = c
+        n += 1
+        if c >= 48u8 && c <= 57u8 {
+            if mantissa > 900000000000000 { plain = false } else {
+                mantissa = mantissa * 10 + (c - 48u8).to_u64()
+                if dot { places += 1 }
+            }
+        } else if c == 46u8 && !dot {
+            dot = true
+        } else if !(c == 45u8 && n == 1) {
+            if (c == 101u8 || c == 69u8 || c == 43u8 || c == 45u8) && n > 1 { plain = false } else { return .None }
+        }
+    }
+    if n == 0 || (n == 1 && (dot || digits[0] == 45u8)) { return .None }
+    if plain && places < 16 {
+        let v = mantissa.to_f64() / POW10[places]
+        return .Some(if digits[0] == 45u8 { -v } else { v })
+    }
+    try { .Some(std.num.parse_f64_bytes(digits[0..n])?) } catch { std.Malformed { .. } => .None }
+}
+
+pub fn lower(c: u8) -> u8 { if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c } }
+
+/// First place at or after `from` where `needle` (already lowercase) appears, ignoring case, or `to`.
+pub fn seek(d: [u8], from: u64, to: u64, needle: [u8], pivot: u64) -> u64 {
+    if needle.len == 0 || to < from + needle.len { return to }
+    let a = needle[pivot]
+    let b = if a >= 97u8 && a <= 122u8 { a - 32u8 } else { a }
+    let stop = to - needle.len + 1 + pivot
+    let at = from + pivot
+    while at < stop {
+        at = std.bytes.find_byte2(d, at, stop, a, b)
+        if at == stop { return to }
+        let s = at - pivot
+        let m: u64 = 0
+        while m < needle.len && lower(d[s + m]) == needle[m] { m += 1 }
+        if m == needle.len { return s }
+        at += 1
+    }
+    to
+}
+
+/// The needle's rarest letter, so `seek` skips as much of the file as it can.
+pub fn pivot_of(needle: [u8]) -> u64 {
+    let common = std.bytes.of_str("etaoinsrhldcumfpgwybvkxjqz 0123456789")
+    let best: u64 = 0
+    let score: u64 = 0
+    for i in 0..needle.len {
+        let s = std.bytes.find_byte(common.view_of(), 0, common.len(), needle[i])
+        if s > score { best = i; score = s }
+    }
+    best
+}

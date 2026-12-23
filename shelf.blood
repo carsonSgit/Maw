@@ -1,0 +1,208 @@
+namespace maw
+
+const ROOM: u64 = 24
+const CHANGES: str = "\u{2}changes"
+
+pub struct Print { doc: i32, page: u64, wide: u64, job: i32, image: Option<ui.ImageId>, used: u64 }
+
+/// Decoded pictures and PDF pages. The Mac draws them on its own threads; a print shows up here
+/// when it is ready, and the oldest go when the shelf is full.
+pub struct Shelf {
+    pub doc: i32 = 0
+    pub sizes: Vec<f32> = []
+    pub other: i32 = 0
+    pub others: Vec<f32> = []
+    pub first_pages: u64 = 0
+    pub needle: str = ""
+    pub marks: Vec<f32> = []
+    pub waiting: bool = false
+    pub prints: Vec<Print> = []
+    pub clock: u64 = 0
+}
+
+pub fn Shelf.clear(mut s: Shelf, mut sh: ui.Window) needs { Mac, ui.WindowHost } {
+    for p in s.prints { if p.image is .Some(id) { sh.release_image(id) } }
+    if s.doc > 0 { Mac.pdf_close(s.doc) }
+    if s.other > 0 { Mac.pdf_close(s.other) }
+    s = Shelf { doc: std.num.max(s.doc, s.other) }
+}
+
+/// Opens a picture, or a preview of a file only macOS can read.
+pub fn Shelf.picture(mut s: Shelf, path: str, native: bool, newer: bool) needs { Mac } {
+    let p = std.bytes.of_str(path)
+    let size: [f32; 2] = [0.0, 0.0]
+    if native { let _ = Mac.image_size(p.view_of(), mut size[0..2]) }
+    if newer { s.others = [size[0], size[1]] } else { s.sizes = [size[0], size[1]] }
+    let job = if native { Mac.image(p.view_of(), 2600u32) } else { Mac.preview(p.view_of(), 2000u32) }
+    s.prints.push(Print { doc: if newer { 1 } else { 0 }, page: 0, wide: 0, job, image: .None, used: 0 })
+}
+
+pub fn Shelf.pdf(mut s: Shelf, path: str, newer: bool) -> bool needs { Mac } {
+    let doc = s.doc + 1
+    let sizes = std.Vec.filled<f32>(40000, 0.0)
+    let n = Mac.pdf_open(std.bytes.of_str(path).view_of(), doc, mut sizes.slice_mut(0, 40000))
+    if n < 1 { return false }
+    sizes.truncate(std.num.min(n.to_u64() * 2, 40000))
+    if newer {
+        if s.other > 0 { Mac.pdf_close(s.other) }
+        s.other = doc
+        s.others = move sizes
+        s.needle = CHANGES
+        s.marks = []
+        s.waiting = true
+        Mac.pdf_compare(s.doc, doc, std.bytes.of_str(CHANGES).view_of())
+    } else {
+        s.doc = doc
+        s.sizes = move sizes
+    }
+    true
+}
+
+pub fn Shelf.is_busy(s: Shelf) -> bool {
+    if s.waiting { return true }
+    for p in s.prints { if p.job > 0 { return true } }
+    false
+}
+
+/// Takes in finished prints. Answers false once the only picture has failed.
+pub fn Shelf.collect(mut s: Shelf, mut app: App, mut sh: ui.Window) -> bool needs { Mac, ui.WindowHost } {
+    for i in 0..s.prints.len() {
+        if s.prints[i].job == 0 { continue }
+        let size: [u32; 2] = [0u32, 0u32]
+        let state = Mac.job(s.prints[i].job, mut size[0..2])
+        if state == 0 { continue }
+        app.dirty = true
+        if state < 0 {
+            s.prints[i].job = 0
+            if app.kind is .Picture { return false }
+            continue
+        }
+        let w = size[0].to_u64()
+        let h = size[1].to_u64()
+        let px = std.Vec.filled<u8>(w * h * 4, 0u8)
+        let _ = Mac.job_take(s.prints[i].job, mut px.slice_mut(0, w * h * 4))
+        s.prints[i].job = 0
+        s.prints[i].image = .Some(sh.upload_image(px.view_of(), w, h))
+        if app.kind is .Picture {
+            let size: Vec<f32> = [w.to_f32() / 2.0, h.to_f32() / 2.0]
+            if s.prints[i].doc == 1 { if s.others[0] < 1.0 { s.others = move size } } else if s.sizes[0] < 1.0 { s.sizes = move size }
+        }
+    }
+    if s.waiting {
+        let marks = std.Vec.filled<f32>(50000, 0.0)
+        let n = Mac.pdf_found(s.doc, std.bytes.of_str(s.needle).view_of(), mut marks.slice_mut(0, 50000))
+        if n >= 0 {
+            marks.truncate(std.num.min(n.to_u64() * 5, 50000))
+            s.marks = move marks
+            s.waiting = false
+            app.found = commas(n.to_u64())
+            app.goto = .Some(0)
+            app.dirty = true
+        }
+    }
+    true
+}
+
+pub fn Shelf.find(mut s: Shelf, app: App) needs { Mac } {
+    s.needle = app.query.clone()
+    s.marks = []
+    s.waiting = app.query != ""
+    if s.waiting { Mac.pdf_find(s.doc, std.bytes.of_str(app.query).view_of()) }
+}
+
+priv fn Shelf.print(mut s: Shelf, doc: i32, page: u64, wide: u64, tall: u64, mut sh: ui.Window) -> Option<ui.ImageId> needs { Mac, ui.WindowHost } {
+    s.clock += 1
+    let best: Option<u64> = .None
+    let exact = false
+    for i in 0..s.prints.len() {
+        if s.prints[i].doc != doc || s.prints[i].page != page { continue }
+        if s.prints[i].wide == wide { exact = true; s.prints[i].used = s.clock }
+        if s.prints[i].image is .Some(_) && (best is .None || s.prints[i].wide == wide) { best = .Some(i) }
+    }
+    if !exact {
+        if s.prints.len() >= ROOM {
+            let oldest: u64 = 0
+            for i in 0..s.prints.len() { if s.prints[i].used < s.prints[oldest].used { oldest = i } }
+            if best is .Some(b) && b == oldest { return s.prints[oldest].image }
+            if s.prints[oldest].job > 0 { return .None }
+            if s.prints[oldest].image is .Some(id) { sh.release_image(id) }
+            let _ = try s.prints.swap_remove(oldest)
+            return .None
+        }
+        let job = Mac.pdf_page(doc, page.to_u32(), wide.to_u32(), tall.to_u32())
+        s.prints.push(Print { doc, page, wide, job, image: .None, used: s.clock })
+    }
+    if best is .Some(b) { s.prints[b].used = s.clock; return s.prints[b].image }
+    .None
+}
+
+/// Lays out what the window shows and asks for the pages just outside it.
+pub fn Shelf.fill(mut s: Shelf, mut app: App, mut sh: ui.Window) needs { Mac, ui.WindowHost } {
+    app.shots.clear()
+    app.progress = 1.0
+    if app.kind is .Picture {
+        if s.sizes.len() < 2 || s.sizes[0] < 1.0 { return }
+        let fit = std.num.min(std.num.min((app.w - 48.0) / s.sizes[0], (app.body_h() - 48.0) / s.sizes[1]), 1.0) * app.zoom
+        let w = s.sizes[0] * fit
+        let h = s.sizes[1] * fit
+        app.wide = if w > app.w { w } else { 0.0 }
+        app.count = std.num.max(h, 0.0).to_u64()
+        app.settle()
+        let x = if w > app.w { -app.left } else { (app.w - w) / 2.0 }
+        let y = if h > app.body_h() { -(app.top.to_f32()) } else { (app.body_h() - h) / 2.0 }
+        let shot = Shot { page: 0, x, y, w, h, image: s.prints[0].image, marks: [] }
+        if s.others.len() > 1 && s.others[0] >= 1.0 {
+            shot.over = s.prints[s.prints.len() - 1].image
+            shot.inner = inside(w, h, s.others[0], s.others[1])
+        }
+        app.shots.push(move shot)
+        return
+    }
+    if s.first_pages == 0 { s.first_pages = s.sizes.len() / 2 }
+    for i in s.sizes.len()..s.others.len() { s.sizes.push(s.others[i]) }
+    let widest: f32 = 1.0
+    for i in 0..s.sizes.len() / 2 { widest = std.num.max(widest, s.sizes[i * 2]) }
+    let fit = std.num.min((app.w - 64.0) / widest, 1.45) * app.zoom
+    app.wide = if widest * fit + 64.0 > app.w { widest * fit + 64.0 } else { 0.0 }
+    let total: f32 = 20.0
+    for i in 0..s.sizes.len() / 2 { total += s.sizes[i * 2 + 1] * fit + 16.0 }
+    app.count = total.to_u64() + 1
+    if app.goto is .Some(k) {
+        app.goto = .None
+        if k * 5 < s.marks.len() {
+            let page = s.marks[k * 5].to_u64()
+            let y: f32 = 20.0
+            for i in 0..page { y += s.sizes[i * 2 + 1] * fit + 16.0 }
+            app.top = (y + s.marks[k * 5 + 2] * s.sizes[page * 2 + 1] * fit).to_f64() - app.span() / 3.0
+        }
+    }
+    app.settle()
+    let y = 20.0 - app.top.to_f32()
+    let center = if app.wide > 0.0 { app.wide / 2.0 - app.left } else { app.w / 2.0 }
+    for i in 0..s.sizes.len() / 2 {
+        let w = s.sizes[i * 2] * fit
+        let h = s.sizes[i * 2 + 1] * fit
+        if y > app.body_h() * 2.0 { break }
+        if y + h > -app.body_h() {
+            let image: Option<ui.ImageId> = if s.others.is_empty() || i < s.first_pages { s.print(s.doc, i, (w * 2.0).to_u64(), (h * 2.0).to_u64(), mut sh) } else { .None }
+            let inner = if i * 2 + 1 < s.others.len() { inside(w, h, s.others[i * 2], s.others[i * 2 + 1]) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+            let over: Option<ui.ImageId> = if inner.w > 1.0 { s.print(s.other, i, (inner.w * 2.0).to_u64(), (inner.h * 2.0).to_u64(), mut sh) } else { .None }
+            if y + h > 0.0 && y < app.body_h() {
+                let shot = Shot { page: i, x: center - w / 2.0, y, w, h, image, marks: [], over, inner }
+                for k in 0..s.marks.len() / 5 {
+                    if s.marks[k * 5].to_u64() == i {
+                        shot.marks.push(ui.Rect.new(s.marks[k * 5 + 1] * w, s.marks[k * 5 + 2] * h, s.marks[k * 5 + 3] * w, s.marks[k * 5 + 4] * h))
+                    }
+                }
+                app.shots.push(move shot)
+            }
+        }
+        y += h + 16.0
+    }
+}
+
+/// The largest box shaped `w` by `h` that fits in the middle of a `box_w` by `box_h` one.
+priv fn inside(box_w: f32, box_h: f32, w: f32, h: f32) -> ui.Rect {
+    let fit = std.num.min(box_w / w, box_h / h)
+    ui.Rect.new((box_w - w * fit) / 2.0, (box_h - h * fit) / 2.0, w * fit, h * fit)
+}

@@ -1,0 +1,20 @@
+namespace maw
+
+pub extern service Mac {
+    fn start() = "maw_start"
+    fn accept_drops() = "maw_accept_drops"
+    fn take_path(mut out: [u8]) -> i64 = "maw_take_path"
+    fn choose() -> i32 = "maw_choose"
+    fn is_dark() -> i32 = "maw_is_dark"
+    fn image(path: [u8], max_px: u32) -> i32 = "maw_image"
+    fn image_size(path: [u8], mut out: [f32]) -> i32 = "maw_image_size"
+    fn preview(path: [u8], max_px: u32) -> i32 = "maw_preview"
+    fn pdf_open(path: [u8], doc: i32, mut sizes: [f32]) -> i32 = "maw_pdf_open"
+    fn pdf_close(doc: i32) = "maw_pdf_close"
+    fn pdf_page(doc: i32, page: u32, w: u32, h: u32) -> i32 = "maw_pdf_page"
+    fn pdf_compare(doc: i32, newer: i32, key: [u8]) = "maw_pdf_compare"
+    fn pdf_find(doc: i32, needle: [u8]) = "maw_pdf_find"
+    fn pdf_found(doc: i32, needle: [u8], mut out: [f32]) -> i64 = "maw_pdf_found"
+    fn job(job: i32, mut size: [u32]) -> i32 = "maw_job"
+    fn job_take(job: i32, mut out: [u8]) -> i32 = "maw_job_take"
+}

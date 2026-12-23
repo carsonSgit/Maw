@@ -1,0 +1,77 @@
+namespace maw
+
+priv fn sample_app() -> App {
+    let app = App { kind: .Table, name: "a.csv", count: 1000, total: 1000 }
+    for name in ["id", "city"] { app.cols.push(Col { name: name.clone(), width: 120.0, numeric: false }) }
+    for i in 0..20u64 {
+        app.lines.push(Line { number: i, cells: [Cell { text: "$i", pieces: [] }, Cell { text: "Lima", pieces: [] }] })
+    }
+    app
+}
+
+priv fn click(mut w: ui.Scene<Msg>, mut app: App, x: f32, y: f32) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Move { x, y })
+    w.input(mut app, ui.Input.Down { x, y })
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    keep_typing(mut w, mut app)
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Up { x, y })
+}
+
+test "clicking a column sorts by it, again reverses it, a third time stops" {
+    let app = sample_app()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    click(mut w, mut app, app.gutter() + 150.0, BAR + 15.0)
+    assert app.sort == .Some(1)
+    assert app.desc
+    click(mut w, mut app, app.gutter() + 150.0, BAR + 15.0)
+    assert !app.desc
+    click(mut w, mut app, app.gutter() + 150.0, BAR + 15.0)
+    assert app.sort is .None
+}
+
+test "clicking a search result goes to that row in the whole file" {
+    let app = sample_app()
+    app.query = "lima"
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    click(mut w, mut app, app.gutter() + 60.0, BAR + HEAD + 26.0 * 3.5)
+    assert app.goto == .Some(3)
+    assert app.query == ""
+}
+
+test "dragging the scrollbar to the bottom reaches the last row" {
+    let app = sample_app()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    let x = app.w - 5.0
+    w.input(mut app, ui.Input.Down { x, y: BAR + HEAD + 10.0 })
+    w.input(mut app, ui.Input.Move { x, y: app.h + 200.0 })
+    w.input(mut app, ui.Input.Up { x, y: app.h + 200.0 })
+    assert app.top == app.limit()
+}
+
+test "numbers and sizes read well" {
+    assert commas(1234567) == "1,234,567"
+    assert figure(1234.5) == "1,234.50"
+    assert figure(-0.001) == "0"
+    assert bytes_text(9950000000) == "10 GB"
+    assert bytes_text(1536) == "1.5 KB"
+}
+
+test "dragging the line moves it, and Done goes back to the first file" {
+    let app = App { kind: .Picture, path: "/a.png", name: "a.png", other: "/b.png" }
+    app.shots.push(Shot { page: 0, x: 200.0, y: 60.0, w: 700.0, h: 560.0, image: .None, marks: [] })
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Down { x: 560.0, y: 400.0 })
+    w.input(mut app, ui.Input.Move { x: 840.0, y: 400.0 })
+    w.input(mut app, ui.Input.Up { x: 840.0, y: 400.0 })
+    assert std.num.max(app.wipe, 0.75) - std.num.min(app.wipe, 0.75) < 0.01
+    click(mut w, mut app, app.w - 40.0, 26.0)
+    assert app.open == .Some("/a.png")
+}

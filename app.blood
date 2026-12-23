@@ -1,0 +1,241 @@
+namespace maw
+
+@derive(Copy, Eq)
+pub enum Kind { Empty, Table, Text, Hex, Picture, Pdf }
+
+pub const BAR: f32 = 52.0
+pub const HEAD: f32 = 30.0
+pub const PANEL: f32 = 272.0
+pub const CHAR: f32 = 7.4
+
+@derive(Copy, Eq)
+pub struct Piece { pub from: u64, pub to: u64, pub tag: u8 }
+
+pub struct Cell { pub text: str, pub pieces: Vec<Piece> }
+
+pub struct Line { pub number: u64, pub cells: Vec<Cell>, pub side: Side = Side.Same }
+
+pub struct Col { pub name: str, pub width: f32, pub numeric: bool }
+
+pub struct Bar { pub label: str, pub count: u64 }
+
+pub struct Fact { pub label: str, pub value: str }
+
+pub struct Panel {
+    pub title: str = ""
+    pub from: str = ""
+    pub to: str = ""
+    pub bars: Vec<Bar> = []
+    pub facts: Vec<Fact> = []
+}
+
+pub struct Shot {
+    pub page: u64
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub image: Option<ui.ImageId>
+    pub marks: Vec<ui.Rect>
+    pub over: Option<ui.ImageId> = .None
+    pub inner: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+pub struct App {
+    pub kind: Kind = Kind.Empty
+    pub path: str = ""
+    pub name: str = ""
+    pub note: str = ""
+    pub other: str = ""
+    pub refused: bool = false
+    pub wipe: f32 = 0.5
+    pub dark: bool = true
+    pub w: f32 = 1120.0
+    pub h: f32 = 740.0
+    pub query: str = ""
+    pub found: str = ""
+    pub top: f64 = 0.0
+    pub left: f32 = 0.0
+    pub zoom: f32 = 1.0
+    pub count: u64 = 0
+    pub total: u64 = 0
+    pub wide: f32 = 0.0
+    pub cols: Vec<Col> = []
+    pub sort: Option<u64> = .None
+    pub desc: bool = true
+    pub lines: Vec<Line> = []
+    pub panel: Panel = Panel {}
+    pub shots: Vec<Shot> = []
+    pub progress: f32 = 1.0
+    pub folder: Vec<str> = []
+    pub at: u64 = 0
+    pub strip: u64 = 0
+    pub cursor: u64 = 0
+    pub open: Option<str> = .None
+    pub goto: Option<u64> = .None
+    pub choose: bool = false
+    pub fresh: bool = false
+    pub dirty: bool = true
+}
+
+pub enum Msg {
+    Type { text: str }
+    Wheel { dx: f32, dy: f32 }
+    Move { rows: f64 }
+    Drag { share: f64 }
+    Sort { col: u64 }
+    Step { by: i64 }
+    Open { ix: u64 }
+    Pick { number: u64 }
+    Zoom { by: f32 }
+    Accept
+    Back
+    Choose
+    Wipe { share: f32 }
+    Settle { ticket: u64 }
+}
+
+pub fn App.row_h(a: App) -> f32 {
+    match a.kind { .Table => 26.0, .Text | .Hex => 20.0, _ => 1.0 }
+}
+
+pub fn App.body_h(a: App) -> f32 {
+    std.num.max(a.h - BAR - if a.kind is .Table { HEAD } else { 0.0 }, 0.0)
+}
+
+pub fn App.body_w(a: App) -> f32 { if a.sort is .Some(_) { a.w - PANEL } else { a.w } }
+
+/// Rows, or points for pages and pictures, that fit in the window.
+pub fn App.span(a: App) -> f64 { (a.body_h() / a.row_h()).to_f64() }
+
+pub fn App.limit(a: App) -> f64 {
+    let tail: f64 = match a.kind { .Table | .Text | .Hex => 1.0, _ => 0.0 }
+    std.num.max(a.count.to_f64() + tail - a.span(), 0.0)
+}
+
+pub fn App.settle(mut a: App) {
+    a.top = std.num.max(std.num.min(a.top, a.limit()), 0.0)
+    a.left = std.num.max(std.num.min(a.left, a.wide - a.body_w()), 0.0)
+}
+
+pub fn App.gutter(a: App) -> f32 { std.num.max(commas(a.total).len(), 3).to_f32() * 7.0 + 28.0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) { maw.draw(s, mut v) }
+
+    fn on(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        s.dirty = true
+        match msg {
+            .Type { text } => {
+                s.query = text.clone()
+                s.fresh = true
+                s.top = 0.0
+                s.cursor = 0
+            }
+            .Wheel { dx, dy } => {
+                s.top += (dy / s.row_h()).to_f64()
+                s.left += dx
+            }
+            .Move { rows } => s.top += if s.kind is .Table | .Text | .Hex { rows } else { rows * 60.0 }
+            .Drag { share } => s.top = share * s.limit()
+            .Sort { col } => {
+                if s.sort is .Some(was) && was == col {
+                    if s.desc { s.desc = false } else { s.sort = .None; s.desc = true }
+                } else {
+                    s.sort = .Some(col)
+                    s.desc = true
+                }
+                s.fresh = true
+                s.top = 0.0
+            }
+            .Step { by } => {
+                let n = s.folder.len()
+                if n > 1 {
+                    s.at = (s.at + n + if by > 0 { 1u64 } else { n - 1 }) % n
+                    s.open = .Some(std.path.join_in(.Posix, folder_of(s.path), s.folder[s.at]))
+                    s.strip += 1
+                    cmds.after(std.time.millis(1400), Msg.Settle { ticket: s.strip })
+                }
+            }
+            .Open { ix } => {
+                s.at = ix
+                s.open = .Some(std.path.join_in(.Posix, folder_of(s.path), s.folder[ix]))
+            }
+            .Pick { number } => {
+                s.goto = .Some(number)
+                s.query = ""
+                s.sort = .None
+                s.fresh = true
+            }
+            .Zoom { by } => {
+                let was = s.zoom
+                s.zoom = if by == 0.0 { 1.0 } else { std.num.max(std.num.min(s.zoom * by, 16.0), 1.0) }
+                let half = s.span() / 2.0
+                s.top = (s.top + half) * (s.zoom / was).to_f64() - half
+                s.left = (s.left + s.w / 2.0) * (s.zoom / was) - s.w / 2.0
+            }
+            .Accept => {
+                if s.query != "" && s.lines.len() > 0 {
+                    s.goto = .Some(s.lines[0].number)
+                    s.query = ""
+                    s.fresh = true
+                }
+            }
+            .Back => {
+                if s.other != "" { s.open = .Some(s.path.clone()) }
+                else if s.query != "" { s.query = ""; s.fresh = true }
+                else if s.sort is .Some(_) { s.sort = .None; s.fresh = true }
+                else { s.zoom = 1.0 }
+                s.top = 0.0
+            }
+            .Choose => s.choose = true
+            .Wipe { share } => s.wipe = std.num.max(std.num.min(share, 1.0), 0.0)
+            .Settle { ticket } => if ticket == s.strip { s.strip = 0 }
+        }
+        s.settle()
+    }
+}
+
+pub fn folder_of(path: str) -> str {
+    match std.path.parent_view_in(.Posix, path) { .Some(p) => p.to_owned(), .None => "." }
+}
+
+pub fn name_of(path: str) -> str {
+    match std.path.file_name_view_in(.Posix, path) { .Some(n) => n.to_owned(), .None => path.clone() }
+}
+
+pub fn commas(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    let len = digits.len()
+    for i in 0..len {
+        if i > 0 && (len - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// A number for people: grouped, two decimals at most, none when it's whole.
+pub fn figure(v: f64) -> str {
+    let size = if v < 0.0 { -v } else { v }
+    if size >= 1000000000000000.0 { return "$v" }
+    let cents = (size * 100.0 + 0.5).to_u64()
+    let sign = if v < 0.0 && cents > 0 { "-" } else { "" }
+    let whole = commas(cents / 100)
+    let part = cents % 100
+    if part == 0 { "$sign$whole" } else if part < 10 { "$sign$whole.0$part" } else { "$sign$whole.$part" }
+}
+
+pub fn bytes_text(n: u64) -> str {
+    if n < 1000 { return "$n bytes" }
+    let v = n.to_f64()
+    let names = ["KB", "MB", "GB", "TB"]
+    let unit: u64 = 0
+    v /= 1000.0
+    while v >= 999.95 && unit < 3 { v /= 1000.0; unit += 1 }
+    let tenths = (v * 10.0 + 0.5).to_u64()
+    let head = tenths / 10
+    let tail = tenths % 10
+    let name = names[unit]
+    if tail == 0 || head >= 100 { "$head $name" } else { "$head.$tail $name" }
+}

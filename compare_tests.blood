@@ -1,0 +1,65 @@
+namespace maw
+
+priv fn told(old: str, new: str) -> str {
+    let a = std.bytes.of_str(old)
+    let b = std.bytes.of_str(new)
+    let out = ""
+    for c in compare(a.view_of(), b.view_of(), false, false) {
+        let d = if c.side is .Removed { a.view_of() } else { b.view_of() }
+        if c.side is .Gap { out.push("~${c.number} "); continue }
+        out.push(if c.side is .Same { "=" } else if c.side is .Removed { "-" } else { "+" })
+        out.push(say(d, c.at, row_end_from(d, c.at, false, false)))
+        out.push(" ")
+    }
+    out
+}
+
+test "a comparison shows what changed and a little around it" {
+    assert told("a\nb\nc\n", "a\nb\nc\n") == ""
+    assert told("a\nb\nc\n", "a\nx\nc\n") == "=a -b +x =c "
+    assert told("a\nb", "a\nb\nc") == "=a =b +c "
+    assert told("", "a\n") == "+a "
+    assert told("1\n2\n3\n4\n5\n6\n7\n8\n9\n", "1\n2\n3\n4\n5\n6\n7\n8\nx\n") == "~5 =6 =7 =8 -9 +x "
+    assert told("a\r\nb\r\n", "a\nb\n") == ""
+}
+
+test "paired lines are equal and keep their order, even when lines repeat" {
+    let seed: u64 = 7
+    for round in 0..200u64 {
+        let a: Vec<u64> = []
+        let b: Vec<u64> = []
+        let shared: u64 = 0
+        for _ in 0..60u64 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let word = seed / 65536 % (3 + round)
+            let old = seed / 256 % 5 != 0
+            let new = seed / 4096 % 5 != 0
+            if old { a.push(word) }
+            if new { b.push(word) }
+            if old && new { shared += 1 }
+        }
+        let last: u64 = 0
+        let kept: u64 = 0
+        let mates = pair_up(a, b)
+        for i in 0..a.len() {
+            if mates[i] == 0 { continue }
+            assert mates[i] > last
+            assert a[i] == b[mates[i] - 1]
+            last = mates[i]
+            kept += 1
+        }
+        assert kept * 10 >= shared * 7
+    }
+}
+
+test "only the changed part of a line stands out" {
+    let a = std.bytes.of_str("total: 12.50 cad")
+    let b = std.bytes.of_str("total: 19.50 cad")
+    let s = changed_part(a.view_of(), b.view_of())
+    assert s.from == 8
+    assert s.to == 9
+    let c = std.bytes.of_str("ab")
+    let d = std.bytes.of_str("aab")
+    let t = changed_part(c.view_of(), d.view_of())
+    assert t.from == t.to
+}

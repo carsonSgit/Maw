@@ -1,0 +1,198 @@
+namespace maw
+
+/// Opens `path` in the window: what kind it is, its folder, and the passes it needs.
+priv fn load(path: str, mut app: App, mut doc: Doc, mut shelf: Shelf, mut sh: ui.Window) needs { std.sys.Host, Mac, ui.WindowHost } {
+    let name = name_of(path)
+    let readable = true
+    let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))? } catch { std.sys.IoError { .. } => { readable = false; std.ReadMap.empty() } }
+    let known: Option<Kind> = if readable { kind_of(name, map.view_of()) } else { .None }
+    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    let kind = if !there { Kind.Empty } else { known ?? Kind.Picture }
+    let was = app.folder.len() > 0 && folder_of(app.path) == folder_of(path)
+    let kept = App { dark: app.dark, w: app.w, h: app.h, strip: app.strip }
+    if was { kept.folder = app.folder.clone() } else { kept.folder = around(folder_of(path)) }
+    app = move kept
+    app.kind = kind
+    app.path = path.clone()
+    app.name = name.clone()
+    app.note = bytes_text(map.len())
+    for i in 0..app.folder.len() { if app.folder[i] == name { app.at = i } }
+    shelf.clear(mut sh)
+    if kind is .Picture { shelf.picture(path, known is .Some(_), false) }
+    if kind is .Pdf && !shelf.pdf(path, false) { app.kind = .Empty }
+    let old = std.mem.replace(mut doc, Doc.open(move map, name, kind))
+    Doc.close(move old)
+    let _ = sh.set_title(name)
+}
+
+/// Shows what changed from the open file to the one at `path`. Answers false when the two can't
+/// be compared.
+priv fn against(path: str, mut app: App, mut doc: Doc, mut shelf: Shelf) -> bool needs { std.sys.Host, Mac } {
+    let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))? } catch { std.sys.IoError { .. } => return false }
+    let known = kind_of(name_of(path), map.view_of())
+    let kind = known ?? Kind.Picture
+    let words = (kind is .Table | .Text) && (app.kind is .Table | .Text)
+    let fits = doc.map.len() + map.len() <= MOST_COMPARED
+    app.refused = words && !fits
+    if (words && !fits) || (!words && kind != app.kind) {
+        let _ = try std.ReadMap.close(move map)
+        return app.refused
+    }
+    app.query = ""
+    app.sort = .None
+    app.top = 0.0
+    app.cursor = 0
+    app.zoom = 1.0
+    app.dirty = true
+    app.other = path.clone()
+    if words { doc.ask(app); doc.against(move map); return true }
+    let _ = try std.ReadMap.close(move map)
+    if kind is .Pdf { return shelf.pdf(path, true) }
+    shelf.picture(path, known is .Some(_), true)
+    true
+}
+
+/// When the file last changed, and its size. A file that shrinks must be opened again at once:
+/// reading past its new end would crash.
+priv fn stamp(path: str) -> (u64, u64) needs { std.sys.Fs } {
+    let s = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return (0, 0) }
+    (s.len, s.modified.ns.to_u64())
+}
+
+priv fn resolved(path: str) -> str needs { std.sys.Host } {
+    try { std.path.resolve(path)? } catch { std.sys.IoError { .. } => path.clone() }
+}
+
+priv fn around(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let all = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => [] }
+    for e in all { if e.kind is .File && !e.hidden && !e.name.starts_with(".") { names.push(e.name.clone()) } }
+    names.sort_by(|a: str, b: str| -> std.Ordering { std.text.ascii_lower_str(a).cmp(std.text.ascii_lower_str(b)) })
+    names
+}
+
+priv fn note(app: App, doc: Doc, shelf: Shelf) -> str {
+    let size = bytes_text(doc.map.len())
+    if doc.changes is .Some(_) { return "${commas(doc.added)} added, ${commas(doc.removed)} removed" }
+    if app.other != "" && app.kind is .Pdf { return if shelf.waiting { "Comparing" } else if shelf.marks.is_empty() { "No visible changes" } else { "${commas(shelf.marks.len() / 5)} changed areas" } }
+    if app.other != "" { return "" }
+    match app.kind {
+        .Table | .Text => {
+            let n = doc.rows.count(doc.map.view_of())
+            let rows = if doc.header && n > 0 { n - 1 } else { n }
+            let word = "${if doc.kind is .Table { "row" } else { "line" }}${if rows == 1 { "" } else { "s" }}"
+            let full = "${commas(rows)} $word, $size"
+            if app.refused { full.push(", too big to compare") }
+            else if app.sort is .Some(_) && doc.answer.filled > KEEP { full.push(", first ${commas(KEEP)} listed") }
+            else if app.sort is .None && doc.answer.rows > MAX_HITS { full.push(", first ${commas(doc.answer.hits.len())} matches listed") }
+            full
+        }
+        .Pdf => "${commas(shelf.sizes.len() / 2)} pages, $size"
+        .Picture => if shelf.sizes.len() > 1 && shelf.sizes[0] >= 1.0 && doc.kind is .Picture { "${shelf.sizes[0].to_u64()} by ${shelf.sizes[1].to_u64()}, $size" } else { size }
+        _ => size
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { Mac } { provide { ui.WindowHost } { run() } }
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } {
+    let born = std.sys.Clock.now()
+    Mac.start()
+    let app = App { dark: Mac.is_dark() != 0 }
+    let args = std.os.args()
+    if args.len() > 0 && !args[0].starts_with("--") {
+        app.open = .Some(resolved(args[0]))
+    }
+    let sh = ui.Window.open(app.w, app.h, "Maw", if app.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 640.0, min_h_pt: 420.0 })
+    if !sh.is_open() { return 2u8 }
+    Mac.accept_drops()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let blank = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, blank)
+    let text = ui.OutlineText { advance: 8.5 }
+    let doc = Doc.empty()
+    let shelf = Shelf {}
+    let inbox = std.Vec.filled<u8>(4096, 0u8)
+    let timed = std.sys.Env.var("MAW_TIMING") is .Some(_)
+    let shown = false
+    let asked_at = born
+    let drawn: u64 = 0
+    let looked: u64 = 0
+    let mark: ((u64, u64), (u64, u64)) = ((0, 0), (0, 0))
+    loop {
+        let busy = doc.is_busy() || shelf.is_busy() || app.dirty || w.wants_frame()
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+        if !sh.poll_inputs(if doc.is_busy() { 0u64 } else if busy { 1u64 } else { 40u64 }, mut into, mut w, mut app, text) { break }
+        let n = Mac.take_path(mut inbox.slice_mut(0, 4096))
+        if n > 0 {
+            let from: u64 = if inbox[0] == 1u8 { 1 } else { 0 }
+            let path = say(inbox.view_of(), from, n.to_u64())
+            let done = from == 1 && app.kind != .Empty && path != app.path && against(path, mut app, mut doc, mut shelf)
+            if done { mark = (stamp(app.path), stamp(app.other)) } else { app.open = .Some(path) }
+        }
+        if app.choose { app.choose = false; let _ = Mac.choose() }
+        if app.open is .Some(asked) {
+            let path = asked.clone()
+            app.open = .None
+            load(path, mut app, mut doc, mut shelf, mut sh)
+            if args.len() > 1 && !shown { let _ = against(resolved(args[1]), mut app, mut doc, mut shelf) }
+            mark = (stamp(path), stamp(app.other))
+        }
+        if app.path != "" && std.sys.Clock.now() - looked > 400000000 {
+            looked = std.sys.Clock.now()
+            let now = (stamp(app.path), stamp(app.other))
+            if now != mark && now.0.1 > 0 {
+                mark = now
+                let (query, top, sort, desc, other) = (app.query.clone(), app.top, app.sort, app.desc, app.other.clone())
+                load(app.path.clone(), mut app, mut doc, mut shelf, mut sh)
+                app.query = move query
+                app.top = top
+                app.sort = sort
+                app.desc = desc
+                app.fresh = true
+                if other != "" && now.1.1 > 0 { let _ = against(other, mut app, mut doc, mut shelf) }
+            }
+        }
+        let dark = Mac.is_dark() != 0
+        if dark != app.dark { app.dark = dark; app.dirty = true; let _ = sh.set_theme(if dark { .Dark } else { .Light }) }
+        let vp = w.vp()
+        if vp.w != app.w || vp.h != app.h { app.w = vp.w; app.h = vp.h; app.dirty = true }
+        if app.fresh {
+            app.fresh = false
+            app.refused = false
+            asked_at = std.sys.Clock.now()
+            if app.kind is .Pdf { shelf.find(app) } else { doc.ask(app) }
+        }
+        if doc.is_busy() {
+            doc.work()
+            if !doc.is_busy() || std.sys.Clock.now() - drawn > 50000000 { app.dirty = true }
+            if timed && !doc.is_busy() { std.sys.Stdio.eprintln("pass done in ${(std.sys.Clock.now() - asked_at) / 1000000} ms") }
+        }
+        if !shelf.collect(mut app, mut sh) {
+            if doc.map.len() > 0 { app.kind = .Hex; doc.kind = .Hex } else { app.kind = .Empty }
+        }
+        if app.dirty {
+            app.dirty = false
+            drawn = std.sys.Clock.now()
+            if app.kind is .Picture | .Pdf { shelf.fill(mut app, mut sh) } else { doc.fill(mut app) }
+            app.note = note(app, doc, shelf)
+            w.invalidate()
+        }
+        let kind = w.step_host(app, mut sh)
+        keep_typing(mut w, mut app)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut w, kind, w.wants_frame())
+            if timed && !shown && app.lines.len() + app.shots.len() > 0 {
+                std.sys.Stdio.eprintln("first frame ${(std.sys.Clock.now() - born) / 1000000} ms")
+                shown = true
+            }
+        }
+    }
+    Doc.close(move doc)
+    sh.close()
+    0u8
+}

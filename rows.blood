@@ -1,0 +1,131 @@
+namespace maw
+
+pub const BLOCK: u64 = 262144
+
+/// Where rows start in a file of any size. One count per 256 KB block, so 10 GB needs 640 KB.
+/// `ends[b]` is how many rows end before block `b`; `inside[b]` is whether `b` opens inside quotes.
+pub struct Rows {
+    pub len: u64
+    pub quoted: bool
+    pub ends: Vec<u64>
+    pub inside: Vec<bool>
+}
+
+@derive(Copy)
+pub struct Tally {
+    pub outside: u64
+    pub inside: u64
+    pub flips: bool
+}
+
+pub fn Rows.new(len: u64, quoted: bool) -> Rows {
+    Rows { len, quoted, ends: [0u64], inside: [false] }
+}
+
+pub fn Rows.blocks(r: Rows) -> u64 { (r.len + BLOCK - 1) / BLOCK }
+
+pub fn Rows.scanned(r: Rows) -> u64 { r.ends.len() - 1 }
+
+pub fn Rows.is_done(r: Rows) -> bool { r.scanned() >= r.blocks() }
+
+/// Rows known so far. The last one may have no newline.
+pub fn Rows.count(r: Rows, d: [u8]) -> u64 {
+    let n = r.ends[r.scanned()]
+    if r.len > 0 && r.is_done() && d[r.len - 1] != 10u8 { n + 1 } else { n }
+}
+
+/// Counts row ends for both possible quote states, so blocks can be tallied in any order.
+pub fn tally(d: [u8], quoted: bool) -> Tally {
+    if !quoted || std.bytes.find_byte(d, 0, d.len, 34u8) == d.len {
+        let n = std.bytes.count_byte(d, 10u8)
+        return Tally { outside: n, inside: if quoted { 0u64 } else { n }, flips: false }
+    }
+    let n: [u64; 2] = [0u64, 0u64]
+    let state: u64 = 0
+    let at: u64 = 0
+    while at < d.len {
+        let q = std.bytes.find_byte(d, at, d.len, 34u8)
+        n[state] += std.bytes.count_byte(d[at..q], 10u8)
+        if q < d.len { state = 1 - state }
+        at = q + 1
+    }
+    Tally { outside: n[0], inside: n[1], flips: state == 1 }
+}
+
+/// Tallies the next `want` blocks on every core.
+pub fn Rows.scan(mut r: Rows, d: [u8], want: u64) needs { std.tasks.Tasks } {
+    let from = r.scanned()
+    let to = std.num.min(from + want, r.blocks())
+    if from >= to { return }
+    let ids = Vec.with_capacity<u64>(to - from)
+    for b in from..to { ids.push(b) }
+    let quoted = r.quoted
+    let len = r.len
+    let parts = std.tasks.par_map(ids.view_of(), |b: u64| -> Tally {
+        tally(d[b * BLOCK..std.num.min((b + 1) * BLOCK, len)], quoted)
+    })
+    for p in parts {
+        let last = r.scanned()
+        let inside = r.inside[last]
+        r.ends.push(r.ends[last] + if inside { p.inside } else { p.outside })
+        r.inside.push(inside != p.flips)
+    }
+}
+
+/// Byte offset where row `n` starts, or the file's end when `n` is past what has been scanned.
+pub fn Rows.start(r: Rows, d: [u8], n: u64) -> u64 {
+    if n == 0 { return 0u64 }
+    let last = r.scanned()
+    if r.ends[last] < n { return r.len }
+    let lo: u64 = 0
+    let hi = last
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if r.ends[mid] < n { lo = mid } else { hi = mid }
+    }
+    let left = n - r.ends[lo]
+    let at = lo * BLOCK
+    let inside = r.inside[lo]
+    loop {
+        let end = row_end_in(d, at, inside)
+        left -= 1
+        if left == 0 { return std.num.min(end + 1, r.len) }
+        at = end + 1
+        inside = false
+    }
+}
+
+/// The row that byte `at` falls in.
+pub fn Rows.row_at(r: Rows, d: [u8], at: u64) -> u64 {
+    let b = at / BLOCK
+    if b >= r.scanned() { return r.ends[r.scanned()] }
+    let t = tally(d[b * BLOCK..at], r.quoted)
+    r.ends[b] + if r.inside[b] { t.inside } else { t.outside }
+}
+
+/// Offset of the newline that ends the row starting at `at`, or the end of `d`.
+pub fn Rows.end(r: Rows, d: [u8], at: u64) -> u64 {
+    if r.quoted { row_end_in(d, at, false) } else { std.bytes.find_byte(d, at, d.len, 10u8) }
+}
+
+/// Like `Rows.end`, for a position that may already be inside quotes.
+pub fn row_end_from(d: [u8], at: u64, inside: bool, quoted: bool) -> u64 {
+    if quoted { row_end_in(d, at, inside) } else { std.bytes.find_byte(d, at, d.len, 10u8) }
+}
+
+priv fn row_end_in(d: [u8], from: u64, in_quotes: bool) -> u64 {
+    let at = from
+    let inside = in_quotes
+    while at < d.len {
+        if inside {
+            at = std.bytes.find_byte(d, at, d.len, 34u8) + 1
+            inside = false
+        } else {
+            let p = std.bytes.find_byte2(d, at, d.len, 10u8, 34u8)
+            if p == d.len || d[p] == 10u8 { return p }
+            at = p + 1
+            inside = true
+        }
+    }
+    d.len
+}
