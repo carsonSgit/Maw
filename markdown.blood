@@ -1,0 +1,278 @@
+namespace maw
+
+pub const MD_LINK: u8 = 10u8
+pub const MD_CODE: u8 = 11u8
+pub const MD_STRONG: u8 = 12u8
+pub const MD_EM: u8 = 13u8
+
+pub const ROLE_PARA: u8 = 0u8
+pub const ROLE_CODE: u8 = 7u8
+pub const ROLE_LIST: u8 = 8u8
+pub const ROLE_QUOTE: u8 = 9u8
+pub const ROLE_RULE: u8 = 10u8
+pub const ROLE_BLANK: u8 = 11u8
+
+@derive(Copy)
+priv struct ListFrame { ordered: bool, next: u64 }
+
+priv struct Page {
+    lines: Vec<Line> = []
+    lists: Vec<ListFrame> = []
+    quotes: u64 = 0
+    prefix: str = ""
+    role: u8 = 0
+    fresh_item: bool = false
+    src: [u8]
+}
+
+/// True for a Markdown file name.
+pub fn is_markdown(name: str) -> bool {
+    let e = ending(name)
+    e == "md" || e == "markdown" || e == "mdown" || e == "mkd"
+}
+
+/// True when the window should draw the formatted Markdown preview.
+pub fn App.markdown_preview(a: App) -> bool {
+    a.kind is .Text && is_markdown(a.name) && a.preview && a.query == "" && a.other == ""
+}
+
+priv fn as_str(d: [u8]) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(d)
+    std.bytes.Bytes.into_str_lossy(move b)
+}
+
+priv fn line_at(d: [u8], at: u64) -> u64 {
+    std.bytes.count_byte(d[0..std.num.min(at, d.len)], 10u8)
+}
+
+priv fn merge_pieces(pieces: Vec<Piece>) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for p in pieces {
+        if p.to <= p.from { continue }
+        if out.len() > 0 && out[out.len() - 1].tag == p.tag && out[out.len() - 1].to == p.from {
+            out[out.len() - 1].to = p.to
+        } else { out.push(p) }
+    }
+    out
+}
+
+priv fn shift_cell(prefix: str, move cell: Cell) -> Cell {
+    if prefix == "" { return cell }
+    let text = prefix.clone()
+    text.push(cell.text)
+    let pieces: Vec<Piece> = [Piece { from: 0, to: prefix.len(), tag: 0u8 }]
+    for p in cell.pieces {
+        pieces.push(Piece { from: p.from + prefix.len(), to: p.to + prefix.len(), tag: p.tag })
+    }
+    Cell { text, pieces: merge_pieces(pieces) }
+}
+
+priv fn plain_cell(text: str, tag: u8) -> Cell {
+    Cell { text: text.clone(), pieces: [Piece { from: 0, to: text.len(), tag }] }
+}
+
+priv fn Page.blank(mut page: Page, number: u64) {
+    if page.lines.len() > 0 && page.lines[page.lines.len() - 1].role == ROLE_BLANK { return }
+    page.lines.push(Line { number, cells: [plain_cell("", 0u8)], role: ROLE_BLANK })
+}
+
+priv fn Page.emit(mut page: Page, number: u64, move cell: Cell, role: u8) {
+    let shown = shift_cell(page.prefix, move cell)
+    page.lines.push(Line { number, cells: [move shown], role })
+}
+
+priv fn inline_tag(link: u64, code: bool, strong: u64, em: u64) -> u8 {
+    if code { return MD_CODE }
+    if link > 0 { return MD_LINK }
+    if strong > 0 { return MD_STRONG }
+    if em > 0 { return MD_EM }
+    0u8
+}
+
+priv fn format_inlines(text: [u8], mut inlines: md.Inlines) -> Cell {
+    let cell = Cell { text: "", pieces: [] }
+    let link: u64 = 0
+    let strong: u64 = 0
+    let em: u64 = 0
+    inlines.parse(text) { inline =>
+        match inline {
+            .Text { text: body } => {
+                let chunk = as_str(body)
+                let from = cell.text.len()
+                cell.text.push(chunk)
+                cell.pieces.push(Piece { from, to: cell.text.len(), tag: inline_tag(link, false, strong, em) })
+            }
+            .Code { text: body } => {
+                let chunk = as_str(body)
+                let from = cell.text.len()
+                cell.text.push(chunk)
+                cell.pieces.push(Piece { from, to: cell.text.len(), tag: MD_CODE })
+            }
+            .Html { text: body } => {
+                let chunk = as_str(body)
+                let from = cell.text.len()
+                cell.text.push(chunk)
+                cell.pieces.push(Piece { from, to: cell.text.len(), tag: 0u8 })
+            }
+            .Autolink { text: body, .. } => {
+                let chunk = as_str(body)
+                let from = cell.text.len()
+                cell.text.push(chunk)
+                cell.pieces.push(Piece { from, to: cell.text.len(), tag: MD_LINK })
+            }
+            .Open { tag } => {
+                if tag is .Strong { strong += 1 }
+                else if tag is .Em { em += 1 }
+            }
+            .Close { tag } => {
+                if tag is .Strong && strong > 0 { strong -= 1 }
+                else if tag is .Em && em > 0 { em -= 1 }
+            }
+            .Link { .. } => link += 1
+            .EndLink => if link > 0 { link -= 1 }
+            .Image { .. } => ()
+            .EndImage => ()
+            .Break { .. } => {
+                let from = cell.text.len()
+                cell.text.push(" ")
+                cell.pieces.push(Piece { from, to: cell.text.len(), tag: 0u8 })
+            }
+        }
+    }
+    cell.pieces = merge_pieces(cell.pieces)
+    if cell.pieces.len() == 0 { cell.pieces.push(Piece { from: 0, to: cell.text.len(), tag: 0u8 }) }
+    cell
+}
+
+priv fn Page.prefix_now(page: Page) -> str {
+    let out = ""
+    for _ in 0..page.quotes { out.push("│ ") }
+    if page.lists.len() > 1 { for _ in 0..page.lists.len() - 1 { out.push("  ") } }
+    out
+}
+
+priv fn item_mark(frame: ListFrame, task: md.TaskState) -> str {
+    let mark = if frame.ordered { "${frame.next}. " } else { "• " }
+    if task is .Unchecked { mark.push("[ ] ") }
+    else if task is .Checked { mark.push("[x] ") }
+    mark
+}
+
+priv fn code_lines(text: str) -> Vec<str> {
+    let parts = text.split("\n")
+    if parts.len() > 0 && parts[parts.len() - 1] == "" { parts.truncate(parts.len() - 1) }
+    if parts.len() == 0 { [""] } else { parts }
+}
+
+priv fn table_row(text: [u8], mut inlines: md.Inlines) -> Cell {
+    let spans: Vec<md.Span> = []
+    md.split_table_row(text, mut spans)
+    let cell = Cell { text: "", pieces: [] }
+    for i in 0..spans.len() {
+        if i > 0 {
+            let from = cell.text.len()
+            cell.text.push("  ")
+            cell.pieces.push(Piece { from, to: cell.text.len(), tag: 0u8 })
+        }
+        let part = format_inlines(spans[i].slice(text), mut inlines)
+        let base = cell.text.len()
+        cell.text.push(part.text)
+        for p in part.pieces { cell.pieces.push(Piece { from: p.from + base, to: p.to + base, tag: p.tag }) }
+    }
+    cell.pieces = merge_pieces(cell.pieces)
+    cell
+}
+
+/// Formatted rows for a Markdown file: headings, lists, links and code blocks, markup stripped.
+pub fn format_markdown(d: [u8]) -> Vec<Line> {
+    let page = Page { src: d }
+    let src = as_str(d)
+    md.parse_events(src, md.Flavor.Gfm) { batch, mut inlines =>
+        for i in 0..batch.events.len {
+            let ev = batch.events[i]
+            let at = if i < batch.sources.len { batch.sources[i].start } else { 0u64 }
+            let number = line_at(page.src, at)
+            match ev {
+                .Quote { count } => page.quotes += count
+                .EndQuote { count } => page.quotes = page.quotes - std.num.min(page.quotes, count)
+                .Item { kind, position, task } => {
+                    if position is .First { .. } {
+                        let start = match kind { .Ordered { start } => start, .Bullet => 1u64 }
+                        page.lists.push(ListFrame { ordered: kind is .Ordered { .. }, next: start })
+                    } else if page.lists.len() > 0 {
+                        page.lists[page.lists.len() - 1].next += 1
+                    }
+                    page.prefix = page.prefix_now()
+                    if page.lists.len() > 0 { page.prefix.push(item_mark(page.lists[page.lists.len() - 1], task)) }
+                    page.role = ROLE_LIST
+                    page.fresh_item = true
+                }
+                .EndItem => {
+                    page.prefix = page.prefix_now()
+                    page.role = ROLE_PARA
+                    page.fresh_item = false
+                }
+                .EndList { count, .. } => {
+                    for _ in 0..count {
+                        if page.lists.len() > 0 {
+                            let _ = page.lists.pop() catch { NotFound { .. } => ListFrame { ordered: false, next: 1 } }
+                        }
+                    }
+                    page.prefix = page.prefix_now()
+                    page.role = ROLE_PARA
+                    page.blank(number)
+                }
+                .Heading { level, text } => {
+                    page.prefix = page.prefix_now()
+                    let role: u8 = if level <= 1 { 1u8 } else if level == 2 { 2u8 } else if level == 3 { 3u8 } else if level == 4 { 4u8 } else if level == 5 { 5u8 } else { 6u8 }
+                    page.emit(number, format_inlines(text.slice(batch.text), mut inlines), role)
+                    page.blank(number)
+                }
+                .Para { text, .. } => {
+                    if page.role != ROLE_LIST { page.prefix = page.prefix_now() }
+                    let role = if page.quotes > 0 && page.role != ROLE_LIST { ROLE_QUOTE } else if page.role == ROLE_LIST { ROLE_LIST } else { ROLE_PARA }
+                    page.emit(number, format_inlines(text.slice(batch.text), mut inlines), role)
+                    if page.fresh_item {
+                        page.fresh_item = false
+                        page.prefix = page.prefix_now()
+                        for _ in 0..page.lists.len() { page.prefix.push("  ") }
+                    }
+                    if page.role != ROLE_LIST { page.blank(number) }
+                }
+                .Rule => {
+                    page.prefix = page.prefix_now()
+                    page.emit(number, plain_cell("", 0u8), ROLE_RULE)
+                    page.blank(number)
+                }
+                .Code { text, .. } => {
+                    if page.role != ROLE_LIST { page.prefix = page.prefix_now() }
+                    let body = as_str(text.slice(batch.text))
+                    for line in code_lines(body) { page.emit(number, plain_cell(line, MD_CODE), ROLE_CODE) }
+                    page.blank(number)
+                }
+                .Raw { text } => {
+                    page.prefix = page.prefix_now()
+                    page.emit(number, plain_cell(as_str(text.slice(batch.text)), 0u8), ROLE_PARA)
+                }
+                .Table { text, layout } => {
+                    page.prefix = page.prefix_now()
+                    let table = text.slice(batch.text)
+                    let head_end = std.bytes.find_byte(table, 0, table.len, 10u8)
+                    page.emit(number, table_row(table[0..head_end], mut inlines), ROLE_PARA)
+                    let at = layout.body
+                    while at < table.len {
+                        let end = std.bytes.find_byte(table, at, table.len, 10u8)
+                        if end > at { page.emit(number, table_row(table[at..end], mut inlines), ROLE_PARA) }
+                        at = if end < table.len { end + 1 } else { table.len }
+                    }
+                    page.blank(number)
+                }
+            }
+        }
+    }
+    if page.lines.len() > 0 && page.lines[page.lines.len() - 1].role == ROLE_BLANK {
+        let _ = page.lines.pop() catch { NotFound { .. } => Line { number: 0, cells: [] } }
+    }
+    page.lines
+}

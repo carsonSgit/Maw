@@ -13,7 +13,7 @@ pub struct Piece { pub from: u64, pub to: u64, pub tag: u8 }
 
 pub struct Cell { pub text: str, pub pieces: Vec<Piece> }
 
-pub struct Line { pub number: u64, pub cells: Vec<Cell>, pub side: Side = Side.Same }
+pub struct Line { pub number: u64, pub cells: Vec<Cell>, pub side: Side = Side.Same, pub role: u8 = 0u8 }
 
 pub struct Col { pub name: str, pub width: f32, pub numeric: bool }
 
@@ -76,6 +76,7 @@ pub struct App {
     pub choose: bool = false
     pub fresh: bool = false
     pub dirty: bool = true
+    pub preview: bool = true
 }
 
 pub enum Msg {
@@ -93,9 +94,11 @@ pub enum Msg {
     Choose
     Wipe { share: f32 }
     Settle { ticket: u64 }
+    TogglePreview
 }
 
 pub fn App.row_h(a: App) -> f32 {
+    if a.markdown_preview() { return 22.0 }
     match a.kind { .Table => 26.0, .Text | .Hex => 20.0, _ => 1.0 }
 }
 
@@ -118,7 +121,10 @@ pub fn App.settle(mut a: App) {
     a.left = std.num.max(std.num.min(a.left, a.wide - a.body_w()), 0.0)
 }
 
-pub fn App.gutter(a: App) -> f32 { std.num.max(commas(a.total).len(), 3).to_f32() * 7.0 + 28.0 }
+pub fn App.gutter(a: App) -> f32 {
+    if a.markdown_preview() { return 28.0 }
+    std.num.max(commas(a.total).len(), 3).to_f32() * 7.0 + 28.0
+}
 
 impl ui.App<Msg> for App {
     fn draw(s: App, mut v: ui.View<Msg>) { maw.draw(s, mut v) }
@@ -185,12 +191,20 @@ impl ui.App<Msg> for App {
                 if s.other != "" { s.open = .Some(s.path.clone()) }
                 else if s.query != "" { s.query = ""; s.fresh = true }
                 else if s.sort is .Some(_) { s.sort = .None; s.fresh = true }
+                else if is_markdown(s.name) && !s.preview { s.preview = true }
                 else { s.zoom = 1.0 }
                 s.top = 0.0
             }
             .Choose => s.choose = true
             .Wipe { share } => s.wipe = std.num.max(std.num.min(share, 1.0), 0.0)
             .Settle { ticket } => if ticket == s.strip { s.strip = 0 }
+            .TogglePreview => {
+                if is_markdown(s.name) {
+                    s.preview = !s.preview
+                    s.top = 0.0
+                    s.left = 0.0
+                }
+            }
         }
         s.settle()
     }
