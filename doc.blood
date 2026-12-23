@@ -8,6 +8,8 @@ const HEX_WIDTH: u64 = 16
 pub linear struct Doc {
     pub map: std.ReadMap
     pub other: std.ReadMap
+    pub pretty: std.ReadMap
+    pub other_pretty: std.ReadMap
     pub changes: Option<Vec<Change>> = .None
     pub added: u64 = 0
     pub removed: u64 = 0
@@ -24,12 +26,49 @@ pub linear struct Doc {
     pub settled: bool = true
 }
 
-pub fn Doc.empty() -> Doc { Doc { map: std.ReadMap.empty(), other: std.ReadMap.empty() } }
+pub fn Doc.empty() -> Doc {
+    Doc { map: std.ReadMap.empty(), other: std.ReadMap.empty(), pretty: std.ReadMap.empty(), other_pretty: std.ReadMap.empty() }
+}
 
 pub fn Doc.close(move doc: Doc) {
-    let Doc { map, other, .. } = move doc
+    let Doc { map, other, pretty, other_pretty, .. } = move doc
     let _ = try std.ReadMap.close(move map)
     let _ = try std.ReadMap.close(move other)
+    let _ = try std.ReadMap.close(move pretty)
+    let _ = try std.ReadMap.close(move other_pretty)
+}
+
+/// Bytes the window, search and compare read: pretty JSON when a one-line `.json` file was
+/// formatted, otherwise the file itself.
+pub fn shown_bytes(pretty: std.ReadMap, map: std.ReadMap) -> [u8] {
+    if pretty.len() > 0 { pretty.view_of() } else { map.view_of() }
+}
+
+/// True when `d` has no line break except a trailing newline.
+priv fn one_line(d: [u8]) -> bool {
+    if d.len == 0 { return false }
+    let end = if d[d.len - 1] == 10u8 { d.len - 1 } else { d.len }
+    let stop = if end > 0 && d[end - 1] == 13u8 { end - 1 } else { end }
+    std.bytes.find_byte(d, 0, stop, 10u8) == stop && std.bytes.find_byte(d, 0, stop, 13u8) == stop
+}
+
+/// Pretty-printed JSON for a one-line `.json` file. `.None` when the file should keep its own
+/// bytes: another ending, more than one line, invalid JSON, or a format that stays on one line.
+pub fn pretty_json(name: str, d: [u8]) -> Option<std.bytes.Bytes> {
+    if ending(name) != "json" || !one_line(d) { return .None }
+    let out = std.bytes.Bytes.new()
+    let ok = try { std.json.format_pretty_into(d, std.json.PrettyOptions {}, mut out)?; true } catch { std.json.Bad { .. } => false }
+    if !ok || one_line(out.view_of()) { return .None }
+    .Some(move out)
+}
+
+priv fn held(name: str, d: [u8]) -> std.ReadMap {
+    match pretty_json(name, d) { .Some(bytes) => std.ReadMap.from_bytes(move bytes), .None => std.ReadMap.empty() }
+}
+
+priv fn swap_map(mut slot: std.ReadMap, move next: std.ReadMap) {
+    let old = std.mem.replace(mut slot, move next)
+    let _ = try std.ReadMap.close(move old)
 }
 
 pub fn ending(name: str) -> str {
@@ -49,11 +88,11 @@ pub fn kind_of(name: str, d: [u8]) -> Option<Kind> {
 }
 
 pub fn Doc.open(move map: std.ReadMap, name: str, kind: Kind) -> Doc {
-    let doc = Doc { map: move map, other: std.ReadMap.empty(), kind }
-    let len = doc.map.len()
+    let doc = Doc { map: move map, other: std.ReadMap.empty(), pretty: std.ReadMap.empty(), other_pretty: std.ReadMap.empty(), kind }
     if kind is .Table { doc.study() }
     doc.lang = ending(name)
-    doc.rows = Rows.new(len, kind is .Table)
+    if kind is .Text { swap_map(mut doc.pretty, held(name, doc.map.view_of())) }
+    doc.rows = Rows.new(shown_bytes(doc.pretty, doc.map).len, kind is .Table)
     move doc
 }
 
@@ -118,7 +157,8 @@ pub fn say(d: [u8], from: u64, to: u64) -> str {
 pub fn Doc.against(mut doc: Doc, move newer: std.ReadMap) {
     let old = std.mem.replace(mut doc.other, move newer)
     let _ = try std.ReadMap.close(move old)
-    let changes = compare(doc.map.view_of(), doc.other.view_of(), doc.kind is .Table, doc.header)
+    swap_map(mut doc.other_pretty, if doc.lang == "json" { held("compared.json", doc.other.view_of()) } else { std.ReadMap.empty() })
+    let changes = compare(shown_bytes(doc.pretty, doc.map), shown_bytes(doc.other_pretty, doc.other), doc.kind is .Table, doc.header)
     doc.added = 0
     doc.removed = 0
     for c in changes {
@@ -144,7 +184,7 @@ pub fn Doc.ask(mut doc: Doc, app: App) {
 
 /// Reads rows spread across the file to set the chart's range, or its most common values.
 priv fn Doc.gauge(doc: Doc, mut q: Query, col: u64) {
-    let d = doc.map.view_of()
+    let d = shown_bytes(doc.pretty, doc.map)
     let known = std.num.min(doc.rows.scanned() * BLOCK, d.len)
     let values: Vec<f64> = []
     let words: Map<str, u64> = Map.new()
@@ -182,7 +222,7 @@ pub fn Doc.is_busy(doc: Doc) -> bool {
 /// Moves every pass forward by a few milliseconds.
 pub fn Doc.work(mut doc: Doc) needs { std.tasks.Tasks, std.sys.Clock } {
     if !doc.is_busy() { return }
-    let d = doc.map.view_of()
+    let d = shown_bytes(doc.pretty, doc.map)
     let t0 = std.sys.Clock.now()
     if !doc.rows.is_done() { doc.rows.scan(d, doc.pace) }
     if !doc.settled {
@@ -201,7 +241,7 @@ pub fn Doc.work(mut doc: Doc) needs { std.tasks.Tasks, std.sys.Clock } {
 }
 
 priv fn Doc.shown(doc: Doc) -> u64 {
-    let d = doc.map.view_of()
+    let d = shown_bytes(doc.pretty, doc.map)
     if doc.changes is .Some(all) { return all.len() }
     if doc.query.col is .Some(_) { return doc.answer.keys.len() }
     if !doc.query.is_idle() { return doc.answer.hits.len() }
@@ -211,7 +251,7 @@ priv fn Doc.shown(doc: Doc) -> u64 {
 
 /// Copies what the window can show into `app`: the visible rows, the counts and the chart.
 pub fn Doc.fill(doc: Doc, mut app: App) {
-    let d = doc.map.view_of()
+    let d = shown_bytes(doc.pretty, doc.map)
     app.lines.clear()
     if doc.kind is .Hex {
         app.count = (d.len + HEX_WIDTH - 1) / HEX_WIDTH
@@ -293,9 +333,9 @@ priv fn Doc.fill_changes(doc: Doc, mut app: App, all: Vec<Change>) {
     for i in first..std.num.min(first + app.span().to_u64() + 2, app.count) {
         let c = all[i]
         if c.side is .Gap { app.lines.push(Line { number: c.number, cells: [], side: .Gap }); continue }
-        let d = if c.side is .Removed { doc.map.view_of() } else { doc.other.view_of() }
+        let d = if c.side is .Removed { shown_bytes(doc.pretty, doc.map) } else { shown_bytes(doc.other_pretty, doc.other) }
         let end = row_end_from(d, c.at, false, quoted)
-        let m = if c.side is .Removed { doc.other.view_of() } else { doc.map.view_of() }
+        let m = if c.side is .Removed { shown_bytes(doc.other_pretty, doc.other) } else { shown_bytes(doc.pretty, doc.map) }
         let mate: u64 = if c.mate > 0 { c.mate - 1 } else { 0 }
         let mate_end = if c.mate > 0 { row_end_from(m, mate, false, quoted) } else { 0u64 }
         let line = Line { number: c.number, cells: [], side: c.side }

@@ -97,7 +97,7 @@ priv fn note(app: App, doc: Doc, shelf: Shelf) -> str {
     if app.other != "" { return "" }
     match app.kind {
         .Table | .Text => {
-            let n = doc.rows.count(doc.map.view_of())
+            let n = doc.rows.count(shown_bytes(doc.pretty, doc.map))
             let rows = if doc.header && n > 0 { n - 1 } else { n }
             let word = "${if doc.kind is .Table { "row" } else { "line" }}${if rows == 1 { "" } else { "s" }}"
             let full = "${commas(rows)} $word, $size"
