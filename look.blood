@@ -417,6 +417,11 @@ priv fn fact(mut v: ui.View<Msg>, c: Ink, label: str, value: str) {
     }
 }
 
+/// True when a picture is larger than the window and is not being compared.
+priv fn picture_can_pan(s: App) -> bool {
+    s.kind is .Picture && s.other == "" && (s.wide > s.body_w() || s.limit() > 0.0)
+}
+
 priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
     v.stack("shots", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(if s.kind is .Pdf { c.raised } else { c.bg }) }) }) { v =>
         for i in 0..s.shots.len() {
@@ -432,6 +437,14 @@ priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
                 }
             }
             if s.other != "" { newer(s, mut v, c, shot) }
+        }
+        if picture_can_pan(s) {
+            v.rect("pan", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+            v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+                if e.kind is .Start { .Some(Msg.Hold) }
+                else if e.kind is .Move { .Some(Msg.Pan { dx: e.dx, dy: e.dy }) }
+                else { .None }
+            })
         }
         if s.other != "" { wipe(s, mut v, c) }
     }

@@ -59,6 +59,8 @@ pub struct App {
     pub zoom: f32 = 1.0
     pub pic_w: f32 = 0.0
     pub pic_h: f32 = 0.0
+    pub hold_left: f32 = 0.0
+    pub hold_top: f64 = 0.0
     pub count: u64 = 0
     pub total: u64 = 0
     pub wide: f32 = 0.0
@@ -95,6 +97,8 @@ pub enum Msg {
     Pick { number: u64 }
     Zoom { by: f32 }
     Actual
+    Hold
+    Pan { dx: f32, dy: f32 }
     Accept
     Back
     Choose
@@ -214,6 +218,16 @@ impl ui.App<Msg> for App {
                 s.aim_zoom(next)
             }
             .Actual => s.aim_zoom(s.actual_zoom())
+            .Hold => {
+                s.hold_left = s.left
+                s.hold_top = s.top
+            }
+            .Pan { dx, dy } => {
+                if s.kind is .Picture {
+                    s.left = s.hold_left - dx
+                    s.top = s.hold_top - dy.to_f64()
+                }
+            }
             .Accept => {
                 if s.query != "" && s.lines.len() > 0 {
                     s.goto = .Some(s.lines[0].number)

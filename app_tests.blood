@@ -206,6 +206,61 @@ test "PDF toolbar has no picture zoom buttons" {
     assert near(app.zoom, 1.0)
 }
 
+priv fn overflow_picture() -> App {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, wide: 2000.0, count: 1500 }
+    app.shots.push(Shot { page: 0, x: 0.0, y: 0.0, w: 2000.0, h: 1500.0, image: .None, marks: [] })
+    app
+}
+
+test "dragging a picture larger than the window pans it" {
+    let app = overflow_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Down { x: 400.0, y: 400.0 })
+    w.input(mut app, ui.Input.Move { x: 300.0, y: 340.0 })
+    w.input(mut app, ui.Input.Up { x: 300.0, y: 340.0 })
+    assert near(app.left, 100.0)
+    assert app.top == 60.0
+}
+
+test "dragging a picture that fits in the window does not pan it" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, wide: 0.0, count: 400 }
+    app.shots.push(Shot { page: 0, x: 200.0, y: 60.0, w: 700.0, h: 400.0, image: .None, marks: [] })
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Down { x: 400.0, y: 400.0 })
+    w.input(mut app, ui.Input.Move { x: 300.0, y: 340.0 })
+    w.input(mut app, ui.Input.Up { x: 300.0, y: 340.0 })
+    assert near(app.left, 0.0)
+    assert app.top == 0.0
+}
+
+test "wheel still pans a picture larger than the window" {
+    let app = overflow_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Wheel { x: 400.0, y: 400.0, dx: 40.0, dy: 30.0 })
+    assert near(app.left, 40.0)
+    assert app.top == 30.0
+}
+
+test "dragging a compared picture still moves the wipe" {
+    let app = overflow_picture()
+    app.other = "/b.png"
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Down { x: 560.0, y: 400.0 })
+    w.input(mut app, ui.Input.Move { x: 840.0, y: 400.0 })
+    w.input(mut app, ui.Input.Up { x: 840.0, y: 400.0 })
+    assert std.num.max(app.wipe, 0.75) - std.num.min(app.wipe, 0.75) < 0.01
+    assert near(app.left, 0.0)
+    assert app.top == 0.0
+}
+
 test "Command-=, Command-minus, and Command-0 still zoom a picture" {
     let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0 }
     let w = ui.Scene.open<Msg>(1024, app.w, app.h)
