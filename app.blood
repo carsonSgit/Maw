@@ -57,6 +57,8 @@ pub struct App {
     pub top: f64 = 0.0
     pub left: f32 = 0.0
     pub zoom: f32 = 1.0
+    pub pic_w: f32 = 0.0
+    pub pic_h: f32 = 0.0
     pub count: u64 = 0
     pub total: u64 = 0
     pub wide: f32 = 0.0
@@ -92,6 +94,7 @@ pub enum Msg {
     Open { ix: u64 }
     Pick { number: u64 }
     Zoom { by: f32 }
+    Actual
     Accept
     Back
     Choose
@@ -110,6 +113,28 @@ pub fn App.body_h(a: App) -> f32 {
 }
 
 pub fn App.body_w(a: App) -> f32 { if a.sort is .Some(_) { a.w - PANEL } else { a.w } }
+
+/// Scale that fits a picture in the window at zoom 1.0. Never larger than native size.
+pub fn App.picture_fit(a: App) -> f32 {
+    if a.pic_w < 1.0 || a.pic_h < 1.0 { return 1.0 }
+    std.num.min(std.num.min((a.w - 48.0) / a.pic_w, (a.body_h() - 48.0) / a.pic_h), 1.0)
+}
+
+/// Zoom that draws the picture at its native pixel size, capped at 16×.
+pub fn App.actual_zoom(a: App) -> f32 {
+    let fit = a.picture_fit()
+    if fit <= 0.0 { 1.0 } else { std.num.min(1.0 / fit, 16.0) }
+}
+
+priv fn App.zoom_floor(a: App) -> f32 { if a.kind is .Picture { 0.1 } else { 1.0 } }
+
+priv fn App.aim_zoom(mut a: App, next: f32) {
+    let was = a.zoom
+    a.zoom = next
+    let half = a.span() / 2.0
+    a.top = (a.top + half) * (a.zoom / was).to_f64() - half
+    a.left = (a.left + a.w / 2.0) * (a.zoom / was) - a.w / 2.0
+}
 
 /// Rows, or points for pages and pictures, that fit in the window.
 pub fn App.span(a: App) -> f64 { (a.body_h() / a.row_h()).to_f64() }
@@ -185,12 +210,10 @@ impl ui.App<Msg> for App {
                 }
             }
             .Zoom { by } => {
-                let was = s.zoom
-                s.zoom = if by == 0.0 { 1.0 } else { std.num.max(std.num.min(s.zoom * by, 16.0), 1.0) }
-                let half = s.span() / 2.0
-                s.top = (s.top + half) * (s.zoom / was).to_f64() - half
-                s.left = (s.left + s.w / 2.0) * (s.zoom / was) - s.w / 2.0
+                let next = if by == 0.0 { 1.0 } else { std.num.max(std.num.min(s.zoom * by, 16.0), s.zoom_floor()) }
+                s.aim_zoom(next)
             }
+            .Actual => s.aim_zoom(s.actual_zoom())
             .Accept => {
                 if s.query != "" && s.lines.len() > 0 {
                     s.goto = .Some(s.lines[0].number)

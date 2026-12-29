@@ -125,3 +125,99 @@ test "dragging the line moves it, and Done goes back to the first file" {
     click(mut w, mut app, app.w - 40.0, 26.0)
     assert app.open == .Some("/a.png")
 }
+
+priv fn send(mut w: ui.Scene<Msg>, mut app: App, msg: Msg) {
+    ui.dispatch(mut w, mut app, msg)
+}
+
+priv fn near(a: f32, b: f32) -> bool { std.num.max(a, b) - std.num.min(a, b) < 0.001 }
+
+test "picture zoom can go below the fit, and fit restores 1.0" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Zoom { by: 0.8 })
+    assert near(app.zoom, 0.8)
+    send(mut w, mut app, Msg.Zoom { by: 0.8 })
+    assert near(app.zoom, 0.64)
+    send(mut w, mut app, Msg.Zoom { by: 0.0 })
+    assert near(app.zoom, 1.0)
+}
+
+test "picture zoom stops at one tenth of the fit and at 16x" {
+    let app = App { kind: .Picture, name: "a.png", zoom: 0.12 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Zoom { by: 0.8 })
+    assert near(app.zoom, 0.1)
+    app.zoom = 14.0
+    send(mut w, mut app, Msg.Zoom { by: 1.25 })
+    assert near(app.zoom, 16.0)
+}
+
+test "PDF zoom still cannot go below 1.0" {
+    let app = App { kind: .Pdf, name: "a.pdf" }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Zoom { by: 0.8 })
+    assert near(app.zoom, 1.0)
+    send(mut w, mut app, Msg.Zoom { by: 1.25 })
+    assert near(app.zoom, 1.25)
+}
+
+test "actual size draws a large picture at its native pixel size" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, pic_w: 4000.0, pic_h: 3000.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let fit = app.picture_fit()
+    assert fit < 1.0
+    send(mut w, mut app, Msg.Actual)
+    assert near(app.zoom, app.actual_zoom())
+    assert near(app.pic_w * fit * app.zoom, app.pic_w)
+    assert near(app.pic_h * fit * app.zoom, app.pic_h)
+}
+
+test "actual size of a small picture stays at the fit" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, pic_w: 200.0, pic_h: 120.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    assert near(app.picture_fit(), 1.0)
+    send(mut w, mut app, Msg.Zoom { by: 1.25 })
+    send(mut w, mut app, Msg.Actual)
+    assert near(app.zoom, 1.0)
+}
+
+test "picture toolbar zoom buttons change zoom" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, pic_w: 4000.0, pic_h: 3000.0 }
+    app.shots.push(Shot { page: 0, x: 200.0, y: 60.0, w: 700.0, h: 560.0, image: .None, marks: [] })
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    click(mut w, mut app, app.w - 130.0, 26.0)
+    assert near(app.zoom, 0.8)
+    click(mut w, mut app, app.w - 96.0, 26.0)
+    assert near(app.zoom, 1.0)
+    click(mut w, mut app, app.w - 96.0, 26.0)
+    assert near(app.zoom, 1.25)
+    click(mut w, mut app, app.w - 62.0, 26.0)
+    assert near(app.zoom, 1.0)
+    click(mut w, mut app, app.w - 28.0, 26.0)
+    assert near(app.zoom, app.actual_zoom())
+}
+
+test "PDF toolbar has no picture zoom buttons" {
+    let app = App { kind: .Pdf, name: "a.pdf", w: 1120.0, h: 740.0 }
+    app.shots.push(Shot { page: 0, x: 200.0, y: 60.0, w: 700.0, h: 560.0, image: .None, marks: [] })
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    click(mut w, mut app, app.w - 28.0, 26.0)
+    assert near(app.zoom, 1.0)
+}
+
+test "Command-=, Command-minus, and Command-0 still zoom a picture" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    let cmd = ui.Mods { cmd: true }
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 61u32 }, mods: cmd })
+    assert near(app.zoom, 1.25)
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 45u32 }, mods: cmd })
+    assert near(app.zoom, 1.0)
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 45u32 }, mods: cmd })
+    assert near(app.zoom, 0.8)
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 48u32 }, mods: cmd })
+    assert near(app.zoom, 1.0)
+}
