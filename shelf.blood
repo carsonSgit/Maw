@@ -3,7 +3,52 @@ namespace maw
 const ROOM: u64 = 24
 const CHANGES: str = "\u{2}changes"
 
-pub struct Print { doc: i32, page: u64, wide: u64, job: i32, image: Option<ui.ImageId>, used: u64 }
+pub struct Print {
+    doc: i32
+    page: u64
+    wide: u64
+    job: i32
+    image: Option<ui.ImageId>
+    used: u64
+    px: Vec<u8> = []
+    px_w: u64 = 0
+    px_h: u64 = 0
+    shown_turn: u8 = 0
+}
+
+/// Turns RGBA pixels clockwise by `turns` quarter-turns. Odd turns swap width and height.
+pub fn rotate_rgba(src: [u8], w: u64, h: u64, turns: u8) -> (Vec<u8>, u64, u64) {
+    let t = turns % 4u8
+    if t == 0u8 || w == 0 || h == 0 || src.len() < w * h * 4 {
+        let out: Vec<u8> = []
+        for i in 0..src.len() { out.push(src[i]) }
+        return (move out, w, h)
+    }
+    let cur = std.Vec.filled<u8>(w * h * 4, 0u8)
+    for i in 0..w * h * 4 { cur[i] = src[i] }
+    let cw = w
+    let ch = h
+    for _ in 0..t {
+        let next = std.Vec.filled<u8>(cw * ch * 4, 0u8)
+        for y in 0..ch {
+            for x in 0..cw {
+                let from = (y * cw + x) * 4
+                let dx = ch - 1 - y
+                let dy = x
+                let to = (dy * ch + dx) * 4
+                next[to] = cur[from]
+                next[to + 1] = cur[from + 1]
+                next[to + 2] = cur[from + 2]
+                next[to + 3] = cur[from + 3]
+            }
+        }
+        cur = move next
+        let swap = cw
+        cw = ch
+        ch = swap
+    }
+    (move cur, cw, ch)
+}
 
 /// Decoded pictures and PDF pages. The Mac draws them on its own threads; a print shows up here
 /// when it is ready, and the oldest go when the shelf is full.
@@ -84,6 +129,12 @@ pub fn Shelf.collect(mut s: Shelf, mut app: App, mut sh: ui.Window) -> bool need
         s.prints[i].job = 0
         s.prints[i].image = .Some(sh.upload_image(px.view_of(), w, h))
         if app.kind is .Picture {
+            s.prints[i].px_w = w
+            s.prints[i].px_h = h
+            s.prints[i].shown_turn = 0
+            s.prints[i].px = move px
+        }
+        if app.kind is .Picture {
             let size: Vec<f32> = [w.to_f32() / 2.0, h.to_f32() / 2.0]
             if s.prints[i].doc == 1 { if s.others[0] < 1.0 { s.others = move size } } else if s.sizes[0] < 1.0 { s.sizes = move size }
         }
@@ -136,17 +187,30 @@ priv fn Shelf.print(mut s: Shelf, doc: i32, page: u64, wide: u64, tall: u64, mut
     .None
 }
 
+/// Re-uploads each kept picture so it matches the current quarter-turn.
+priv fn Shelf.show_turned(mut s: Shelf, turn: u8, mut sh: ui.Window) needs { ui.WindowHost } {
+    for i in 0..s.prints.len() {
+        if s.prints[i].px.len() == 0 { continue }
+        if s.prints[i].shown_turn == turn && s.prints[i].image is .Some(_) { continue }
+        if s.prints[i].image is .Some(id) { sh.release_image(id) }
+        let (px, w, h) = rotate_rgba(s.prints[i].px.view_of(), s.prints[i].px_w, s.prints[i].px_h, turn)
+        s.prints[i].image = .Some(sh.upload_image(px.view_of(), w, h))
+        s.prints[i].shown_turn = turn
+    }
+}
+
 /// Lays out what the window shows and asks for the pages just outside it.
 pub fn Shelf.fill(mut s: Shelf, mut app: App, mut sh: ui.Window) needs { Mac, ui.WindowHost } {
     app.shots.clear()
     app.progress = 1.0
     if app.kind is .Picture {
         if s.sizes.len() < 2 || s.sizes[0] < 1.0 { return }
+        s.show_turned(app.turn, mut sh)
         app.pic_w = s.sizes[0]
         app.pic_h = s.sizes[1]
         let fit = app.picture_fit() * app.zoom
-        let w = s.sizes[0] * fit
-        let h = s.sizes[1] * fit
+        let w = app.laid_w() * fit
+        let h = app.laid_h() * fit
         app.wide = if w > app.w { w } else { 0.0 }
         app.count = std.num.max(h, 0.0).to_u64()
         app.settle()
@@ -155,7 +219,9 @@ pub fn Shelf.fill(mut s: Shelf, mut app: App, mut sh: ui.Window) needs { Mac, ui
         let shot = Shot { page: 0, x, y, w, h, image: s.prints[0].image, marks: [] }
         if s.others.len() > 1 && s.others[0] >= 1.0 {
             shot.over = s.prints[s.prints.len() - 1].image
-            shot.inner = inside(w, h, s.others[0], s.others[1])
+            let ow = if app.turn % 2u8 == 1u8 { s.others[1] } else { s.others[0] }
+            let oh = if app.turn % 2u8 == 1u8 { s.others[0] } else { s.others[1] }
+            shot.inner = inside(w, h, ow, oh)
         }
         app.shots.push(move shot)
         return
