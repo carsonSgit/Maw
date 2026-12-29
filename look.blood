@@ -73,7 +73,7 @@ priv fn place(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, bod
     if x + w <= 0.0 { return }
     v.list(key, ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first: 0, end: 1, anchor: 0, top: y, sticky: .None, count: 1 }) { v =>
         v.row_ix(0, ui.Box { w: .Fixed { pt: x + w }, h: .Fixed { pt: h }, justify: .End, snap: true }) { v =>
-            v.stack("at", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, snap: true }) { v => body(mut v) }
+            v.stack("at", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, snap: true, style: v.style(ui.Style { clip_children: true }) }) { v => body(mut v) }
         }
     }
 }
@@ -154,8 +154,13 @@ priv fn keys(s: App, mut v: ui.View<Msg>) {
     v.key(.End, none, Msg.Drag { share: 1.0 })
     v.key(.Up, cmd, Msg.Drag { share: 0.0 })
     v.key(.Down, cmd, Msg.Drag { share: 1.0 })
-    v.key(.Escape, none, Msg.Back)
-    v.key(.Enter, none, Msg.Accept)
+    if s.cropping {
+        v.key(.Escape, none, Msg.CropCancel)
+        v.key(.Enter, none, Msg.CropConfirm)
+    } else {
+        v.key(.Escape, none, Msg.Back)
+        v.key(.Enter, none, Msg.Accept)
+    }
     v.key(.Char { ch: 111u32 }, cmd, Msg.Choose)
     v.key(.Char { ch: 61u32 }, cmd, Msg.Zoom { by: 1.25 })
     v.key(.Char { ch: 45u32 }, cmd, Msg.Zoom { by: 0.8 })
@@ -172,13 +177,29 @@ priv fn share_at(s: App, by: f64) -> f64 {
     if most <= 0.0 { 0.0 } else { std.num.max(std.num.min((s.top + by) / most, 1.0), 0.0) }
 }
 
-priv fn picture_zoom(mut v: ui.View<Msg>, c: Ink) {
+priv fn picture_zoom(s: App, mut v: ui.View<Msg>, c: Ink) {
     v.row("zoom", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }) { v =>
+        if s.other == "" {
+            if s.cropping {
+                crop_say(mut v, c, "confirm", "Confirm", Msg.CropConfirm)
+                crop_say(mut v, c, "cancel", "Cancel", Msg.CropCancel)
+            } else {
+                zoom_btn(mut v, c, "crop", "crop", "Crop", Msg.Crop)
+            }
+        }
         zoom_btn(mut v, c, "out", "minus.magnifyingglass", "Zoom out", Msg.Zoom { by: 0.8 })
         zoom_btn(mut v, c, "in", "plus.magnifyingglass", "Zoom in", Msg.Zoom { by: 1.25 })
         zoom_btn(mut v, c, "fit", "arrow.down.right.and.arrow.up.left", "Fit", Msg.Zoom { by: 0.0 })
         zoom_btn(mut v, c, "actual", "1.magnifyingglass", "Actual size", Msg.Actual)
         zoom_btn(mut v, c, "rotate", "rotate.right", "Rotate", Msg.Rotate)
+    }
+}
+
+priv fn crop_say(mut v: ui.View<Msg>, c: Ink, key: str, label: str, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 10.0, right: 10.0 }
+        style: v.style(ui.Style { bg: .Some(c.raised), hover_bg: .Some(c.line), border: .Some(c.line), border_w: 1.0, radius: 8.0, squircle: true }) }) { v =>
+        v.on_click(move msg)
+        v.text("say", label, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(c.text) }))
     }
 }
 
@@ -201,7 +222,7 @@ priv fn bar(s: App, mut v: ui.View<Msg>, c: Ink) {
         }
         v.text("note", s.note, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c.muted) }))
         v.space()
-        if s.kind is .Picture { picture_zoom(mut v, c) }
+        if s.kind is .Picture { picture_zoom(s, mut v, c) }
         if s.other != "" {
             v.row("done", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0 }
                 style: v.style(ui.Style { bg: .Some(c.raised), hover_bg: .Some(c.line), border: .Some(c.line), border_w: 1.0, radius: 8.0, squircle: true }) }) { v =>
@@ -419,9 +440,14 @@ priv fn fact(mut v: ui.View<Msg>, c: Ink, label: str, value: str) {
     }
 }
 
-/// True when a picture is larger than the window and is not being compared.
+/// True when a picture is larger than the window and is not being compared or cropped.
 priv fn picture_can_pan(s: App) -> bool {
-    s.kind is .Picture && s.other == "" && (s.wide > s.body_w() || s.limit() > 0.0)
+    s.kind is .Picture && s.other == "" && !s.cropping && (s.wide > s.body_w() || s.limit() > 0.0)
+}
+
+/// True when a picture can take a crop drag.
+priv fn picture_can_crop(s: App) -> bool {
+    s.kind is .Picture && s.other == "" && s.cropping && s.shots.len() > 0
 }
 
 priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
@@ -429,7 +455,15 @@ priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
         for i in 0..s.shots.len() {
             let shot = s.shots[i]
             place(mut v, "shot${shot.page}", shot.x, shot.y, shot.w, shot.h) { v =>
-                if shot.image is .Some(id) { v.image("px", ui.Size { w: shot.w, h: shot.h }, id) }
+                if shot.image is .Some(id) {
+                    let iw = if shot.img_w > 0.0 { shot.img_w } else { shot.w }
+                    let ih = if shot.img_h > 0.0 { shot.img_h } else { shot.h }
+                    if shot.img_x != 0.0 || shot.img_y != 0.0 || iw != shot.w || ih != shot.h {
+                        place(mut v, "crop", shot.img_x, shot.img_y, iw, ih) { v =>
+                            v.image("px", ui.Size { w: iw, h: ih }, id)
+                        }
+                    } else { v.image("px", ui.Size { w: shot.w, h: shot.h }, id) }
+                }
                 else if s.kind is .Pdf { v.rect("blank", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)) }) }) }
                 for k in 0..shot.marks.len() {
                     let m = shot.marks[k]
@@ -440,6 +474,7 @@ priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
             }
             if s.other != "" { newer(s, mut v, c, shot) }
         }
+        if picture_can_crop(s) { crop_box(s, mut v, c) }
         if picture_can_pan(s) {
             v.rect("pan", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
             v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
@@ -450,6 +485,28 @@ priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
         }
         if s.other != "" { wipe(s, mut v, c) }
     }
+}
+
+/// Crop drag surface and the draft rectangle. The drag target sits above the draft so a later drag still lands.
+priv fn crop_box(s: App, mut v: ui.View<Msg>, c: Ink) {
+    if s.drafted && s.shots.len() > 0 {
+        let shot = s.shots[0]
+        let x = shot.x + s.draft_x * shot.w
+        let y = shot.y + s.draft_y * shot.h
+        let w = s.draft_w * shot.w
+        let h = s.draft_h * shot.h
+        if w >= 1.0 && h >= 1.0 {
+            place(mut v, "draft", x, y, w, h) { v =>
+                v.rect("box", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { border: .Some(c.accent), border_w: 2.0, bg: .Some(ui.Color.with_alpha(c.accent, 0.12)) }) })
+            }
+        }
+    }
+    v.rect("crop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+        if e.kind is .Start { .Some(Msg.CropFrom { x: e.x, y: e.y }) }
+        else if e.kind is .Move || e.kind is .End { .Some(Msg.CropTo { x: e.x, y: e.y }) }
+        else { .None }
+    })
 }
 
 /// The new version of a page or picture, showing only to the right of the line.

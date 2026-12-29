@@ -39,6 +39,10 @@ pub struct Shot {
     pub marks: Vec<ui.Rect>
     pub over: Option<ui.ImageId> = .None
     pub inner: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub img_x: f32 = 0.0
+    pub img_y: f32 = 0.0
+    pub img_w: f32 = 0.0
+    pub img_h: f32 = 0.0
 }
 
 pub struct App {
@@ -60,6 +64,19 @@ pub struct App {
     pub pic_w: f32 = 0.0
     pub pic_h: f32 = 0.0
     pub turn: u8 = 0
+    pub cropped: bool = false
+    pub crop_x: f32 = 0.0
+    pub crop_y: f32 = 0.0
+    pub crop_w: f32 = 1.0
+    pub crop_h: f32 = 1.0
+    pub cropping: bool = false
+    pub drafted: bool = false
+    pub draft_x: f32 = 0.0
+    pub draft_y: f32 = 0.0
+    pub draft_w: f32 = 0.0
+    pub draft_h: f32 = 0.0
+    pub crop_ax: f32 = 0.0
+    pub crop_ay: f32 = 0.0
     pub hold_left: f32 = 0.0
     pub hold_top: f64 = 0.0
     pub count: u64 = 0
@@ -99,6 +116,11 @@ pub enum Msg {
     Zoom { by: f32 }
     Actual
     Rotate
+    Crop
+    CropFrom { x: f32, y: f32 }
+    CropTo { x: f32, y: f32 }
+    CropConfirm
+    CropCancel
     Hold
     Pan { dx: f32, dy: f32 }
     Accept
@@ -120,11 +142,66 @@ pub fn App.body_h(a: App) -> f32 {
 
 pub fn App.body_w(a: App) -> f32 { if a.sort is .Some(_) { a.w - PANEL } else { a.w } }
 
-/// Width of the picture after quarter-turns. Odd turns swap with height.
-pub fn App.laid_w(a: App) -> f32 { if a.turn % 2u8 == 1u8 { a.pic_h } else { a.pic_w } }
+/// Full width of the picture after quarter-turns, before crop. Odd turns swap with height.
+pub fn App.full_w(a: App) -> f32 { if a.turn % 2u8 == 1u8 { a.pic_h } else { a.pic_w } }
 
-/// Height of the picture after quarter-turns. Odd turns swap with width.
-pub fn App.laid_h(a: App) -> f32 { if a.turn % 2u8 == 1u8 { a.pic_w } else { a.pic_h } }
+/// Full height of the picture after quarter-turns, before crop. Odd turns swap with width.
+pub fn App.full_h(a: App) -> f32 { if a.turn % 2u8 == 1u8 { a.pic_w } else { a.pic_h } }
+
+/// True when a committed crop should change the picture layout.
+pub fn App.crop_laid(a: App) -> bool { a.cropped && a.other == "" && a.crop_w > 0.0 && a.crop_h > 0.0 }
+
+/// Width of the picture after quarter-turns and crop. Odd turns swap with height.
+pub fn App.laid_w(a: App) -> f32 { if a.crop_laid() { a.full_w() * a.crop_w } else { a.full_w() } }
+
+/// Height of the picture after quarter-turns and crop. Odd turns swap with width.
+pub fn App.laid_h(a: App) -> f32 { if a.crop_laid() { a.full_h() * a.crop_h } else { a.full_h() } }
+
+priv fn clamp01(v: f32) -> f32 { std.num.max(std.num.min(v, 1.0), 0.0) }
+
+/// Pointer position as a fraction of the open picture, clamped to the picture.
+priv fn App.pic_frac(a: App, x: f32, y: f32) -> (f32, f32) {
+    if a.shots.len() == 0 { return (0.0, 0.0) }
+    let shot = a.shots[0]
+    if shot.w < 1.0 || shot.h < 1.0 { return (0.0, 0.0) }
+    (clamp01((x - shot.x) / shot.w), clamp01((y - BAR - shot.y) / shot.h))
+}
+
+priv fn App.set_draft(mut a: App, x: f32, y: f32) {
+    let x0 = std.num.min(a.crop_ax, x)
+    let y0 = std.num.min(a.crop_ay, y)
+    a.draft_x = x0
+    a.draft_y = y0
+    a.draft_w = std.num.max(a.crop_ax, x) - x0
+    a.draft_h = std.num.max(a.crop_ay, y) - y0
+    a.drafted = a.draft_w >= 0.02 && a.draft_h >= 0.02
+}
+
+priv fn App.clear_draft(mut a: App) {
+    a.drafted = false
+    a.draft_x = 0.0
+    a.draft_y = 0.0
+    a.draft_w = 0.0
+    a.draft_h = 0.0
+}
+
+/// Turns a crop rectangle 90° clockwise on the unit square.
+priv fn App.turn_crop(mut a: App) {
+    if !a.cropped { return }
+    let x = a.crop_x
+    let y = a.crop_y
+    let w = a.crop_w
+    let h = a.crop_h
+    a.crop_x = 1.0 - (y + h)
+    a.crop_y = x
+    a.crop_w = h
+    a.crop_h = w
+}
+
+priv fn App.drop_crop_mode(mut a: App) {
+    a.cropping = false
+    a.clear_draft()
+}
 
 /// Scale that fits a picture in the window at zoom 1.0. Never larger than native size.
 pub fn App.picture_fit(a: App) -> f32 {
@@ -231,16 +308,61 @@ impl ui.App<Msg> for App {
             .Rotate => {
                 if s.kind is .Picture {
                     s.turn = (s.turn + 1u8) % 4u8
+                    s.turn_crop()
+                    s.clear_draft()
                     s.left = 0.0
                     s.top = 0.0
                 }
+            }
+            .Crop => {
+                if s.kind is .Picture && s.other == "" {
+                    if s.cropping { s.drop_crop_mode() }
+                    else {
+                        s.cropping = true
+                        s.clear_draft()
+                    }
+                }
+            }
+            .CropFrom { x, y } => {
+                if s.kind is .Picture && s.cropping && s.other == "" {
+                    let (fx, fy) = s.pic_frac(x, y)
+                    s.crop_ax = fx
+                    s.crop_ay = fy
+                    s.set_draft(fx, fy)
+                }
+            }
+            .CropTo { x, y } => {
+                if s.kind is .Picture && s.cropping && s.other == "" {
+                    let (fx, fy) = s.pic_frac(x, y)
+                    s.set_draft(fx, fy)
+                }
+            }
+            .CropConfirm => {
+                if s.kind is .Picture && s.cropping && s.other == "" && s.drafted {
+                    let nx = if s.cropped { s.crop_x + s.draft_x * s.crop_w } else { s.draft_x }
+                    let ny = if s.cropped { s.crop_y + s.draft_y * s.crop_h } else { s.draft_y }
+                    let nw = if s.cropped { s.draft_w * s.crop_w } else { s.draft_w }
+                    let nh = if s.cropped { s.draft_h * s.crop_h } else { s.draft_h }
+                    s.cropped = true
+                    s.crop_x = nx
+                    s.crop_y = ny
+                    s.crop_w = nw
+                    s.crop_h = nh
+                    s.drop_crop_mode()
+                    s.zoom = 1.0
+                    s.left = 0.0
+                    s.top = 0.0
+                }
+            }
+            .CropCancel => {
+                if s.cropping { s.drop_crop_mode() }
             }
             .Hold => {
                 s.hold_left = s.left
                 s.hold_top = s.top
             }
             .Pan { dx, dy } => {
-                if s.kind is .Picture {
+                if s.kind is .Picture && !s.cropping {
                     s.left = s.hold_left - dx
                     s.top = s.hold_top - dy.to_f64()
                 }
