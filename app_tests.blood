@@ -757,6 +757,86 @@ test "undo does nothing for a PDF" {
     assert app.turn == 0u8
 }
 
+test "a rotated picture counts as edited until it is turned back" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    assert !app.edited()
+    send(mut w, mut app, Msg.Rotate)
+    assert app.edited()
+    send(mut w, mut app, Msg.Undo)
+    assert !app.edited()
+}
+
+test "Save As and Replace stay off for a PDF" {
+    let app = App { kind: .Pdf, name: "a.pdf", path: "/a.pdf", w: 1120.0, h: 740.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.SaveAs)
+    send(mut w, mut app, Msg.Replace)
+    assert app.saving == 0u8
+    assert !app.confirm_replace
+}
+
+test "Save As asks the window to write a new file" {
+    let app = crop_picture()
+    app.path = "/a.png"
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Rotate)
+    send(mut w, mut app, Msg.SaveAs)
+    assert app.saving == 1u8
+    assert !app.confirm_replace
+}
+
+test "Replace asks before it writes over the original" {
+    let app = crop_picture()
+    app.path = "/a.png"
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Rotate)
+    send(mut w, mut app, Msg.Replace)
+    assert app.confirm_replace
+    assert app.saving == 0u8
+    send(mut w, mut app, Msg.ReplaceOk)
+    assert !app.confirm_replace
+    assert app.saving == 2u8
+}
+
+test "Don't Save opens the pending file and Cancel keeps the picture" {
+    let app = crop_picture()
+    app.path = "/a.png"
+    app.asking = true
+    app.pending = .Some("/b.png")
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Stay)
+    assert !app.asking
+    assert app.open is .None
+    assert app.pending is .None
+    app.asking = true
+    app.pending = .Some("/b.png")
+    send(mut w, mut app, Msg.Discard)
+    assert !app.asking
+    assert app.open == .Some("/b.png")
+}
+
+test "Command-S starts Save As and Shift-Command-S asks to replace" {
+    let app = crop_picture()
+    app.path = "/a.png"
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 115u32 }, mods: ui.Mods { cmd: true } })
+    assert app.saving == 1u8
+    app.saving = 0
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 115u32 }, mods: ui.Mods { cmd: true, shift: true } })
+    assert app.confirm_replace
+}
+
+test "picture toolbar Save As starts a save" {
+    let app = crop_picture()
+    app.path = "/a.png"
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    click(mut w, mut app, 748.0, 26.0)
+    assert app.saving == 1u8
+}
+
 test "Command-Z drops an unfinished markup stroke before undoing" {
     let app = crop_picture()
     let w = ui.Scene.open<Msg>(1024, app.w, app.h)

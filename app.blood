@@ -142,6 +142,11 @@ pub struct App {
     pub tables: Vec<str> = []
     pub table: str = ""
     pub held: u64 = 0
+    pub asking: bool = false
+    pub pending: Option<str> = .None
+    pub saving: u8 = 0
+    pub confirm_replace: bool = false
+    pub after_save: Option<str> = .None
 }
 
 pub enum Msg {
@@ -175,6 +180,12 @@ pub enum Msg {
     Pan { dx: f32, dy: f32 }
     Undo
     Redo
+    SaveAs
+    Replace
+    ReplaceOk
+    ReplaceCancel
+    Discard
+    Stay
     Accept
     Back
     Choose
@@ -370,6 +381,11 @@ priv fn far_enough(a: Spot, b: Spot) -> bool {
     let dx = a.x - b.x
     let dy = a.y - b.y
     dx * dx + dy * dy >= 0.000016
+}
+
+/// True when rotate, crop, or markup has changed the open picture.
+pub fn App.edited(a: App) -> bool {
+    a.kind is .Picture && a.other == "" && (a.turn != 0u8 || a.cropped || a.marks.len() > 0)
 }
 
 /// Scale that fits a picture in the window at zoom 1.0. Never larger than native size.
@@ -626,6 +642,42 @@ impl ui.App<Msg> for App {
             }
             .Undo => s.undo_edit()
             .Redo => s.redo_edit()
+            .SaveAs => {
+                if s.kind is .Picture && s.other == "" {
+                    s.finish_ink()
+                    s.asking = false
+                    s.confirm_replace = false
+                    s.saving = 1u8
+                }
+            }
+            .Replace => {
+                if s.kind is .Picture && s.other == "" && s.path != "" {
+                    s.finish_ink()
+                    s.confirm_replace = true
+                }
+            }
+            .ReplaceOk => {
+                if s.kind is .Picture && s.other == "" && s.path != "" {
+                    s.confirm_replace = false
+                    s.asking = false
+                    s.saving = 2u8
+                }
+            }
+            .ReplaceCancel => s.confirm_replace = false
+            .Discard => {
+                if s.asking {
+                    s.asking = false
+                    if s.pending is .Some(path) { s.open = .Some(path.clone()) }
+                    s.pending = .None
+                    s.after_save = .None
+                }
+            }
+            .Stay => {
+                s.asking = false
+                s.pending = .None
+                s.after_save = .None
+                s.confirm_replace = false
+            }
             .Accept => {
                 if s.query != "" && s.lines.len() > 0 {
                     s.goto = .Some(s.lines[0].number)

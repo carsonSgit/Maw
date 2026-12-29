@@ -50,6 +50,260 @@ pub fn rotate_rgba(src: [u8], w: u64, h: u64, turns: u8) -> (Vec<u8>, u64, u64) 
     (move cur, cw, ch)
 }
 
+priv fn copy_px(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..src.len() { out.push(src[i]) }
+    out
+}
+
+priv fn px_round(frac: f32, size: u64) -> u64 {
+    if size == 0 { return 0 }
+    let v = frac * size.to_f32()
+    if v <= 0.0 { return 0 }
+    std.num.min((v + 0.5).to_u64(), size)
+}
+
+/// Cuts a pixel rectangle out of an RGBA buffer. Empty when the source is too small.
+pub fn crop_rgba(src: [u8], w: u64, h: u64, x: u64, y: u64, cw: u64, ch: u64) -> (Vec<u8>, u64, u64) {
+    if w == 0 || h == 0 || cw == 0 || ch == 0 || src.len() < w * h * 4 { return (copy_px(src), w, h) }
+    let x0 = std.num.min(x, w - 1)
+    let y0 = std.num.min(y, h - 1)
+    let out_w = std.num.min(cw, w - x0)
+    let out_h = std.num.min(ch, h - y0)
+    let out = std.Vec.filled<u8>(out_w * out_h * 4, 0u8)
+    for row in 0..out_h {
+        for col in 0..out_w {
+            let from = ((y0 + row) * w + (x0 + col)) * 4
+            let to = (row * out_w + col) * 4
+            out[to] = src[from]
+            out[to + 1] = src[from + 1]
+            out[to + 2] = src[from + 2]
+            out[to + 3] = src[from + 3]
+        }
+    }
+    (move out, out_w, out_h)
+}
+
+priv fn ink_rgb_u8(ink: u8) -> (u8, u8, u8) {
+    match ink {
+        1u8 => (255u8, 181u8, 74u8)
+        2u8 => (245u8, 215u8, 110u8)
+        3u8 => (61u8, 220u8, 132u8)
+        4u8 => (76u8, 141u8, 255u8)
+        5u8 => (255u8, 255u8, 255u8)
+        6u8 => (26u8, 26u8, 28u8)
+        _ => (226u8, 61u8, 61u8)
+    }
+}
+
+priv fn blend(mut px: Vec<u8>, w: u64, h: u64, x: i64, y: i64, r: u8, g: u8, b: u8) {
+    if x < 0 || y < 0 || x >= w.to_i64() || y >= h.to_i64() { return }
+    let i = (y.to_u64() * w + x.to_u64()) * 4
+    if i + 3 >= px.len() { return }
+    px[i] = r
+    px[i + 1] = g
+    px[i + 2] = b
+    px[i + 3] = 255u8
+}
+
+priv fn dab(mut px: Vec<u8>, w: u64, h: u64, cx: f32, cy: f32, radius: f32, r: u8, g: u8, b: u8) {
+    let rad = std.num.max(radius, 0.6)
+    let x0 = (cx - rad - 1.0).to_i64()
+    let y0 = (cy - rad - 1.0).to_i64()
+    let x1 = (cx + rad + 1.0).to_i64()
+    let y1 = (cy + rad + 1.0).to_i64()
+    let rr = rad * rad
+    for y in y0..y1 + 1 {
+        for x in x0..x1 + 1 {
+            let dx = x.to_f32() + 0.5 - cx
+            let dy = y.to_f32() + 0.5 - cy
+            if dx * dx + dy * dy <= rr { blend(mut px, w, h, x, y, r, g, b) }
+        }
+    }
+}
+
+priv fn draw_line(mut px: Vec<u8>, w: u64, h: u64, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, r: u8, g: u8, b: u8) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    let steps = std.num.max(len.to_u64(), 1)
+    for i in 0..steps + 1 {
+        let t = i.to_f32() / steps.to_f32()
+        dab(mut px, w, h, x0 + dx * t, y0 + dy * t, thick * 0.5, r, g, b)
+    }
+}
+
+priv fn draw_rect(mut px: Vec<u8>, w: u64, h: u64, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, r: u8, g: u8, b: u8) {
+    draw_line(mut px, w, h, x0, y0, x1, y0, thick, r, g, b)
+    draw_line(mut px, w, h, x1, y0, x1, y1, thick, r, g, b)
+    draw_line(mut px, w, h, x1, y1, x0, y1, thick, r, g, b)
+    draw_line(mut px, w, h, x0, y1, x0, y0, thick, r, g, b)
+}
+
+priv fn draw_oval(mut px: Vec<u8>, w: u64, h: u64, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, r: u8, g: u8, b: u8) {
+    let cx = (x0 + x1) * 0.5
+    let cy = (y0 + y1) * 0.5
+    let rx = (x1 - x0).abs() * 0.5
+    let ry = (y1 - y0).abs() * 0.5
+    if rx < 0.5 || ry < 0.5 { return }
+    let steps = std.num.max(((rx + ry) * 4.0).to_u64(), 24)
+    let prev_x = cx + rx
+    let prev_y = cy
+    for i in 1..steps + 1 {
+        let t = i.to_f32() / steps.to_f32() * 6.2831855
+        let nx = cx + rx * std.f32.cos(t)
+        let ny = cy + ry * std.f32.sin(t)
+        draw_line(mut px, w, h, prev_x, prev_y, nx, ny, thick, r, g, b)
+        prev_x = nx
+        prev_y = ny
+    }
+}
+
+priv fn fill_tri(mut px: Vec<u8>, w: u64, h: u64, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, r: u8, g: u8, b: u8) {
+    let minx = std.num.min(ax, std.num.min(bx, cx)).to_i64() - 1
+    let miny = std.num.min(ay, std.num.min(by, cy)).to_i64() - 1
+    let maxx = std.num.max(ax, std.num.max(bx, cx)).to_i64() + 1
+    let maxy = std.num.max(ay, std.num.max(by, cy)).to_i64() + 1
+    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    if area.abs() < 0.01 { return }
+    for y in miny..maxy + 1 {
+        for x in minx..maxx + 1 {
+            let px_x = x.to_f32() + 0.5
+            let px_y = y.to_f32() + 0.5
+            let w0 = (bx - ax) * (px_y - ay) - (by - ay) * (px_x - ax)
+            let w1 = (cx - bx) * (px_y - by) - (cy - by) * (px_x - bx)
+            let w2 = (ax - cx) * (px_y - cy) - (ay - cy) * (px_x - cx)
+            if (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) || (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0) {
+                blend(mut px, w, h, x, y, r, g, b)
+            }
+        }
+    }
+}
+
+priv fn draw_arrow(mut px: Vec<u8>, w: u64, h: u64, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, r: u8, g: u8, b: u8) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 1.0 { return }
+    let ux = dx / len
+    let uy = dy / len
+    let head = std.num.min(14.0, len * 0.35)
+    let bx = x1 - ux * head
+    let by = y1 - uy * head
+    draw_line(mut px, w, h, x0, y0, bx, by, thick, r, g, b)
+    fill_tri(mut px, w, h, x1, y1, bx + uy * head * 0.45, by - ux * head * 0.45, bx - uy * head * 0.45, by + ux * head * 0.45, r, g, b)
+}
+
+/// 5×7 bits for ASCII, space through underscore. Lowercase uses the capital.
+priv fn glyph_bits(ch: u32) -> u64 {
+    let c = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
+    match c {
+        32 => 0
+        33 => 0x21084042
+        39 => 0x21000000
+        44 => 0x00000210
+        45 => 0x0001C000
+        46 => 0x00000002
+        48 => 0x3A3A3A3A3A
+        49 => 0x23084211
+        50 => 0x3A04111F
+        51 => 0x3A04170F
+        52 => 0x2314BE11
+        53 => 0x3E1E083E
+        54 => 0x1E1E4A4E
+        55 => 0x3E041084
+        56 => 0x3A4A3A4E
+        57 => 0x3A4A4F0E
+        65 => 0x1151F8C6
+        66 => 0x3D4B9A5E
+        67 => 0x1D06185C
+        68 => 0x3D46315E
+        69 => 0x3E1E187C
+        70 => 0x3E1E1840
+        71 => 0x1D061A5C
+        72 => 0x231FC631
+        73 => 0x1C42108E
+        74 => 0x0410864E
+        75 => 0x23251951
+        76 => 0x2108421F
+        77 => 0x23BAC631
+        78 => 0x239AD731
+        79 => 0x1D46315C
+        80 => 0x3D4B9A40
+        81 => 0x1D46355D
+        82 => 0x3D4B9A51
+        83 => 0x1E0E083E
+        84 => 0x3E421084
+        85 => 0x2318C62E
+        86 => 0x2318C544
+        87 => 0x2318D6AA
+        88 => 0x22A21151
+        89 => 0x22A21084
+        90 => 0x3E04111F
+        _ => 0x1F11111F
+    }
+}
+
+priv fn fill_box(mut px: Vec<u8>, w: u64, h: u64, x0: f32, y0: f32, x1: f32, y1: f32, r: u8, g: u8, b: u8) {
+    let xa = x0.to_i64()
+    let ya = y0.to_i64()
+    let xb = std.num.max(x1.to_i64(), xa + 1)
+    let yb = std.num.max(y1.to_i64(), ya + 1)
+    for py in ya..yb {
+        for px_i in xa..xb { blend(mut px, w, h, px_i, py, r, g, b) }
+    }
+}
+
+priv fn draw_text(mut px: Vec<u8>, w: u64, h: u64, x: f32, y: f32, text: str, size: f32, r: u8, g: u8, b: u8) {
+    let scale = std.num.max(size / 7.0, 1.0)
+    let at = x
+    for ch in text.chars() {
+        let bits = glyph_bits(ch)
+        for row in 0..7u64 {
+            for col in 0..5u64 {
+                let shift = (6 - row) * 5 + (4 - col)
+                if (bits >> shift) & 1u64 == 1u64 {
+                    let x0 = at + col.to_f32() * scale
+                    let y0 = y + row.to_f32() * scale
+                    fill_box(mut px, w, h, x0, y0, x0 + scale, y0 + scale, r, g, b)
+                }
+            }
+        }
+        at += 6.0 * scale
+    }
+}
+
+priv fn paint_mark(mut px: Vec<u8>, w: u64, h: u64, m: Mark) {
+    let (r, g, b) = ink_rgb_u8(m.ink)
+    let thick = 3.0
+    match m.tool {
+        .Pen => {
+            if m.pts.len() < 2 { return }
+            for i in 1..m.pts.len() {
+                draw_line(mut px, w, h, m.pts[i - 1].x * w.to_f32(), m.pts[i - 1].y * h.to_f32(), m.pts[i].x * w.to_f32(), m.pts[i].y * h.to_f32(), thick, r, g, b)
+            }
+        }
+        .Rect => draw_rect(mut px, w, h, m.x0 * w.to_f32(), m.y0 * h.to_f32(), m.x1 * w.to_f32(), m.y1 * h.to_f32(), thick, r, g, b)
+        .Oval => draw_oval(mut px, w, h, m.x0 * w.to_f32(), m.y0 * h.to_f32(), m.x1 * w.to_f32(), m.y1 * h.to_f32(), thick, r, g, b)
+        .Arrow => draw_arrow(mut px, w, h, m.x0 * w.to_f32(), m.y0 * h.to_f32(), m.x1 * w.to_f32(), m.y1 * h.to_f32(), thick, r, g, b)
+        .Text => {
+            if m.text != "" { draw_text(mut px, w, h, m.x0 * w.to_f32(), m.y0 * h.to_f32(), m.text, 16.0, r, g, b) }
+        }
+    }
+}
+
+/// Rotation, crop, and markup baked onto a full-size RGBA picture.
+pub fn bake_picture(src: [u8], w: u64, h: u64, turn: u8, cropped: bool, crop_x: f32, crop_y: f32, crop_w: f32, crop_h: f32, marks: Vec<Mark>) -> (Vec<u8>, u64, u64) {
+    let (turned, tw, th) = rotate_rgba(src, w, h, turn)
+    for m in marks { paint_mark(mut turned, tw, th, m) }
+    if !cropped || crop_w <= 0.0 || crop_h <= 0.0 { return (move turned, tw, th) }
+    let x = px_round(crop_x, tw)
+    let y = px_round(crop_y, th)
+    let cw = std.num.max(px_round(crop_w, tw), 1)
+    let ch = std.num.max(px_round(crop_h, th), 1)
+    crop_rgba(turned.view_of(), tw, th, x, y, cw, ch)
+}
+
 /// Decoded pictures and PDF pages. The Mac draws them on its own threads; a print shows up here
 /// when it is ready, and the oldest go when the shelf is full.
 pub struct Shelf {

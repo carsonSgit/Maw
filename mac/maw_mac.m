@@ -74,6 +74,46 @@ int32_t maw_choose(void) {
     return 1;
 }
 
+int32_t maw_save_panel(const uint8_t *name, size_t n) {
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.canCreateDirectories = YES;
+    panel.nameFieldStringValue = text(name, n);
+    panel.allowedFileTypes = @[@"png", @"jpg", @"jpeg", @"tif", @"tiff"];
+    if ([panel runModal] != NSModalResponseOK || !panel.URL.isFileURL) return 0;
+    @synchronized(g_paths) { [g_paths addObject:[@"\x02" stringByAppendingString:panel.URL.path]]; }
+    return 1;
+}
+
+static NSString *uti_for(NSString *path) {
+    NSString *ext = path.pathExtension.lowercaseString;
+    if ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) return @"public.jpeg";
+    if ([ext isEqualToString:@"tif"] || [ext isEqualToString:@"tiff"]) return @"public.tiff";
+    if ([ext isEqualToString:@"gif"]) return @"com.compuserve.gif";
+    if ([ext isEqualToString:@"bmp"]) return @"com.microsoft.bmp";
+    if ([ext isEqualToString:@"heic"] || [ext isEqualToString:@"heif"]) return @"public.heic";
+    return @"public.png";
+}
+
+int32_t maw_write_image(const uint8_t *path, size_t n, const uint8_t *px, size_t pn, uint32_t w, uint32_t h) {
+    if (!path || !px || w < 1 || h < 1 || pn < (size_t)w * h * 4) return 0;
+    NSString *dest = text(path, n);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, px, (size_t)w * h * 4, NULL);
+    CGImageRef img = CGImageCreate(w, h, 8, 32, w * 4, space, (CGBitmapInfo)kCGImageAlphaLast, provider, NULL, false, kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    CGColorSpaceRelease(space);
+    if (!img) return 0;
+    NSURL *url = [NSURL fileURLWithPath:dest];
+    CGImageDestinationRef out = CGImageDestinationCreateWithURL((__bridge CFURLRef)url, (__bridge CFStringRef)uti_for(dest), 1, NULL);
+    if (!out) { CGImageRelease(img); return 0; }
+    NSDictionary *opts = [uti_for(dest) isEqualToString:@"public.jpeg"] ? @{(__bridge id)kCGImageDestinationLossyCompressionQuality: @0.92} : nil;
+    CGImageDestinationAddImage(out, img, (__bridge CFDictionaryRef)opts);
+    BOOL ok = CGImageDestinationFinalize(out);
+    CFRelease(out);
+    CGImageRelease(img);
+    return ok ? 1 : 0;
+}
+
 int32_t maw_is_dark(void) {
     return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"];
 }
@@ -123,6 +163,22 @@ int32_t maw_image(const uint8_t *path, size_t n, uint32_t max_px) {
             (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
             (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
             (id)kCGImageSourceThumbnailMaxPixelSize: @(max_px),
+        }) : NULL;
+        if (src) CFRelease(src);
+        if (img) { finish_image(job, img); CGImageRelease(img); } else finish(job, nil, 0, 0);
+    } });
+    return job;
+}
+
+/// Full-size decode with orientation applied. Save uses this, not the 2600 px thumbnail.
+int32_t maw_image_full(const uint8_t *path, size_t n) {
+    NSURL *url = [NSURL fileURLWithPath:text(path, n)];
+    int32_t job = new_job();
+    dispatch_async(g_decode, ^{ @autoreleasepool {
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+        CGImageRef img = src ? CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
+            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
         }) : NULL;
         if (src) CFRelease(src);
         if (img) { finish_image(job, img); CGImageRelease(img); } else finish(job, nil, 0, 0);
