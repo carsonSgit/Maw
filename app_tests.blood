@@ -186,15 +186,15 @@ test "picture toolbar zoom buttons change zoom" {
     let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, pic_w: 4000.0, pic_h: 3000.0 }
     app.shots.push(Shot { page: 0, x: 200.0, y: 60.0, w: 700.0, h: 560.0, image: .None, marks: [] })
     let w = ui.Scene.open<Msg>(1024, app.w, app.h)
-    click(mut w, mut app, app.w - 130.0, 26.0)
+    click(mut w, mut app, app.w - 164.0, 26.0)
     assert near(app.zoom, 0.8)
-    click(mut w, mut app, app.w - 96.0, 26.0)
+    click(mut w, mut app, app.w - 130.0, 26.0)
     assert near(app.zoom, 1.0)
-    click(mut w, mut app, app.w - 96.0, 26.0)
+    click(mut w, mut app, app.w - 130.0, 26.0)
     assert near(app.zoom, 1.25)
-    click(mut w, mut app, app.w - 62.0, 26.0)
+    click(mut w, mut app, app.w - 96.0, 26.0)
     assert near(app.zoom, 1.0)
-    click(mut w, mut app, app.w - 28.0, 26.0)
+    click(mut w, mut app, app.w - 62.0, 26.0)
     assert near(app.zoom, app.actual_zoom())
 }
 
@@ -275,4 +275,80 @@ test "Command-=, Command-minus, and Command-0 still zoom a picture" {
     assert near(app.zoom, 0.8)
     w.input(mut app, ui.Input.Key { key: .Char { ch: 48u32 }, mods: cmd })
     assert near(app.zoom, 1.0)
+}
+
+test "rotate turns a picture 90 degrees clockwise and swaps layout size" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, pic_w: 4000.0, pic_h: 3000.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    assert near(app.laid_w(), 4000.0)
+    assert near(app.laid_h(), 3000.0)
+    send(mut w, mut app, Msg.Rotate)
+    assert app.turn == 1u8
+    assert near(app.laid_w(), 3000.0)
+    assert near(app.laid_h(), 4000.0)
+    send(mut w, mut app, Msg.Rotate)
+    assert app.turn == 2u8
+    assert near(app.laid_w(), 4000.0)
+    assert near(app.laid_h(), 3000.0)
+    send(mut w, mut app, Msg.Rotate)
+    send(mut w, mut app, Msg.Rotate)
+    assert app.turn == 0u8
+    assert near(app.laid_w(), 4000.0)
+    assert near(app.laid_h(), 3000.0)
+}
+
+test "rotate resets pan so the turned picture can fit" {
+    let app = App { kind: .Picture, name: "a.png", left: 80.0, top: 40.0, pic_w: 4000.0, pic_h: 3000.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Rotate)
+    assert near(app.left, 0.0)
+    assert app.top == 0.0
+}
+
+test "picture toolbar rotate button turns the picture" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, pic_w: 4000.0, pic_h: 3000.0 }
+    app.shots.push(Shot { page: 0, x: 200.0, y: 60.0, w: 700.0, h: 560.0, image: .None, marks: [] })
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    click(mut w, mut app, app.w - 28.0, 26.0)
+    assert app.turn == 1u8
+    click(mut w, mut app, app.w - 28.0, 26.0)
+    assert app.turn == 2u8
+}
+
+test "Command-R rotates a picture" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 114u32 }, mods: ui.Mods { cmd: true } })
+    assert app.turn == 1u8
+}
+
+test "rotate does nothing for a PDF" {
+    let app = App { kind: .Pdf, name: "a.pdf", w: 1120.0, h: 740.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Rotate)
+    assert app.turn == 0u8
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 114u32 }, mods: ui.Mods { cmd: true } })
+    assert app.turn == 0u8
+}
+
+test "PDF toolbar has no rotate button" {
+    let app = App { kind: .Pdf, name: "a.pdf", w: 1120.0, h: 740.0 }
+    app.shots.push(Shot { page: 0, x: 200.0, y: 60.0, w: 700.0, h: 560.0, image: .None, marks: [] })
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    click(mut w, mut app, app.w - 28.0, 26.0)
+    assert app.turn == 0u8
+}
+
+test "actual size after a quarter-turn uses the swapped native size" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, pic_w: 4000.0, pic_h: 3000.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Rotate)
+    send(mut w, mut app, Msg.Actual)
+    assert near(app.zoom, app.actual_zoom())
+    assert near(app.laid_w() * app.picture_fit() * app.zoom, app.laid_w())
+    assert near(app.laid_h() * app.picture_fit() * app.zoom, app.laid_h())
 }

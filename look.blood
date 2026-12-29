@@ -160,6 +160,7 @@ priv fn keys(s: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 61u32 }, cmd, Msg.Zoom { by: 1.25 })
     v.key(.Char { ch: 45u32 }, cmd, Msg.Zoom { by: 0.8 })
     v.key(.Char { ch: 48u32 }, cmd, Msg.Zoom { by: 0.0 })
+    if s.kind is .Picture { v.key(.Char { ch: 114u32 }, cmd, Msg.Rotate) }
     if s.query == "" {
         v.key(.Left, none, Msg.Step { by: -1 })
         v.key(.Right, none, Msg.Step { by: 1 })
@@ -177,6 +178,7 @@ priv fn picture_zoom(mut v: ui.View<Msg>, c: Ink) {
         zoom_btn(mut v, c, "in", "plus.magnifyingglass", "Zoom in", Msg.Zoom { by: 1.25 })
         zoom_btn(mut v, c, "fit", "arrow.down.right.and.arrow.up.left", "Fit", Msg.Zoom { by: 0.0 })
         zoom_btn(mut v, c, "actual", "1.magnifyingglass", "Actual size", Msg.Actual)
+        zoom_btn(mut v, c, "rotate", "rotate.right", "Rotate", Msg.Rotate)
     }
 }
 

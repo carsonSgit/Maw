@@ -46,3 +46,25 @@ test "inside fits a picture in the middle of a box" {
     assert same.w == 80.0
     assert same.h == 40.0
 }
+
+priv fn px(r: u8, g: u8, b: u8) -> Vec<u8> { [r, g, b, 255u8] }
+
+test "rotate_rgba turns pixels 90 degrees clockwise and swaps size" {
+    let src: Vec<u8> = []
+    for p in [px(1, 0, 0), px(2, 0, 0), px(3, 0, 0), px(4, 0, 0)] {
+        src.push(p[0]); src.push(p[1]); src.push(p[2]); src.push(p[3])
+    }
+    let (once, w, h) = rotate_rgba(src.view_of(), 2, 2, 1u8)
+    assert w == 2 && h == 2
+    assert once[0] == 3 && once[4] == 1 && once[8] == 4 && once[12] == 2
+    let (twice, w2, h2) = rotate_rgba(src.view_of(), 2, 2, 2u8)
+    assert w2 == 2 && h2 == 2
+    assert twice[0] == 4 && twice[4] == 3 && twice[8] == 2 && twice[12] == 1
+    let row: Vec<u8> = [10u8, 0u8, 0u8, 255u8, 20u8, 0u8, 0u8, 255u8]
+    let (tall, tw, th) = rotate_rgba(row.view_of(), 2, 1, 1u8)
+    assert tw == 1 && th == 2
+    assert tall[0] == 10 && tall[4] == 20
+    let (same, sw, sh) = rotate_rgba(src.view_of(), 2, 2, 0u8)
+    assert sw == 2 && sh == 2
+    assert same[0] == 1 && same[4] == 2 && same[8] == 3 && same[12] == 4
+}

@@ -59,6 +59,7 @@ pub struct App {
     pub zoom: f32 = 1.0
     pub pic_w: f32 = 0.0
     pub pic_h: f32 = 0.0
+    pub turn: u8 = 0
     pub hold_left: f32 = 0.0
     pub hold_top: f64 = 0.0
     pub count: u64 = 0
@@ -97,6 +98,7 @@ pub enum Msg {
     Pick { number: u64 }
     Zoom { by: f32 }
     Actual
+    Rotate
     Hold
     Pan { dx: f32, dy: f32 }
     Accept
@@ -118,10 +120,18 @@ pub fn App.body_h(a: App) -> f32 {
 
 pub fn App.body_w(a: App) -> f32 { if a.sort is .Some(_) { a.w - PANEL } else { a.w } }
 
+/// Width of the picture after quarter-turns. Odd turns swap with height.
+pub fn App.laid_w(a: App) -> f32 { if a.turn % 2u8 == 1u8 { a.pic_h } else { a.pic_w } }
+
+/// Height of the picture after quarter-turns. Odd turns swap with width.
+pub fn App.laid_h(a: App) -> f32 { if a.turn % 2u8 == 1u8 { a.pic_w } else { a.pic_h } }
+
 /// Scale that fits a picture in the window at zoom 1.0. Never larger than native size.
 pub fn App.picture_fit(a: App) -> f32 {
-    if a.pic_w < 1.0 || a.pic_h < 1.0 { return 1.0 }
-    std.num.min(std.num.min((a.w - 48.0) / a.pic_w, (a.body_h() - 48.0) / a.pic_h), 1.0)
+    let pw = a.laid_w()
+    let ph = a.laid_h()
+    if pw < 1.0 || ph < 1.0 { return 1.0 }
+    std.num.min(std.num.min((a.w - 48.0) / pw, (a.body_h() - 48.0) / ph), 1.0)
 }
 
 /// Zoom that draws the picture at its native pixel size, capped at 16×.
@@ -218,6 +228,13 @@ impl ui.App<Msg> for App {
                 s.aim_zoom(next)
             }
             .Actual => s.aim_zoom(s.actual_zoom())
+            .Rotate => {
+                if s.kind is .Picture {
+                    s.turn = (s.turn + 1u8) % 4u8
+                    s.left = 0.0
+                    s.top = 0.0
+                }
+            }
             .Hold => {
                 s.hold_left = s.left
                 s.hold_top = s.top
