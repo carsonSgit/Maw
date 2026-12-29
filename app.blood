@@ -62,6 +62,20 @@ pub struct Mark {
     pub pts: Vec<Spot> = []
 }
 
+/// Committed picture edits: rotation, crop, markup, and the view those edits left.
+pub struct Edit {
+    pub turn: u8 = 0
+    pub cropped: bool = false
+    pub crop_x: f32 = 0.0
+    pub crop_y: f32 = 0.0
+    pub crop_w: f32 = 1.0
+    pub crop_h: f32 = 1.0
+    pub zoom: f32 = 1.0
+    pub left: f32 = 0.0
+    pub top: f64 = 0.0
+    pub marks: Vec<Mark> = []
+}
+
 pub struct App {
     pub kind: Kind = Kind.Empty
     pub path: str = ""
@@ -101,6 +115,8 @@ pub struct App {
     pub inking: bool = false
     pub draft: Mark = Mark {}
     pub marks: Vec<Mark> = []
+    pub past: Vec<Edit> = []
+    pub future: Vec<Edit> = []
     pub hold_left: f32 = 0.0
     pub hold_top: f64 = 0.0
     pub count: u64 = 0
@@ -157,6 +173,8 @@ pub enum Msg {
     MarkDrop
     Hold
     Pan { dx: f32, dy: f32 }
+    Undo
+    Redo
     Accept
     Back
     Choose
@@ -268,8 +286,80 @@ priv fn App.drop_mark_mode(mut a: App) {
     a.draft = Mark {}
 }
 
+priv fn App.snap(a: App) -> Edit {
+    Edit {
+        turn: a.turn
+        cropped: a.cropped
+        crop_x: a.crop_x
+        crop_y: a.crop_y
+        crop_w: a.crop_w
+        crop_h: a.crop_h
+        zoom: a.zoom
+        left: a.left
+        top: a.top
+        marks: a.marks.clone()
+    }
+}
+
+/// Records the picture as it is now, then drops the redo stack.
+priv fn App.remember(mut a: App) {
+    let shot = a.snap()
+    a.past.push(move shot)
+    a.future.clear()
+}
+
+priv fn App.drop_work(mut a: App) {
+    a.drawing = false
+    a.inking = false
+    a.draft = Mark {}
+    a.clear_draft()
+}
+
+priv fn App.apply_edit(mut a: App, e: Edit) {
+    a.turn = e.turn
+    a.cropped = e.cropped
+    a.crop_x = e.crop_x
+    a.crop_y = e.crop_y
+    a.crop_w = e.crop_w
+    a.crop_h = e.crop_h
+    a.zoom = e.zoom
+    a.left = e.left
+    a.top = e.top
+    a.marks = e.marks.clone()
+    a.drop_work()
+}
+
+priv fn pop_edit(mut stack: Vec<Edit>) -> Option<Edit> {
+    if stack.len() == 0 { return .None }
+    let last = stack.len() - 1
+    let edit = stack[last].clone()
+    stack.truncate(last)
+    .Some(edit)
+}
+
+priv fn App.undo_edit(mut a: App) {
+    if a.kind is .Picture && (a.drawing || a.inking || a.drafted) {
+        a.drop_work()
+        return
+    }
+    if a.kind is .Picture && a.past.len() > 0 {
+        let now = a.snap()
+        a.future.push(move now)
+        if pop_edit(mut a.past) is .Some(prev) { a.apply_edit(prev) }
+    }
+}
+
+priv fn App.redo_edit(mut a: App) {
+    if a.kind is .Picture && a.future.len() > 0 {
+        let now = a.snap()
+        a.past.push(move now)
+        if pop_edit(mut a.future) is .Some(next) { a.apply_edit(next) }
+    }
+}
+
 priv fn App.finish_ink(mut a: App) {
     if a.inking && a.draft.text != "" {
+        a.remember()
         a.marks.push(Mark { tool: Tool.Text, ink: a.draft.ink, x0: a.draft.x0, y0: a.draft.y0, text: a.draft.text.clone() })
     }
     a.inking = false
@@ -386,12 +476,13 @@ impl ui.App<Msg> for App {
             .Actual => s.aim_zoom(s.actual_zoom())
             .Rotate => {
                 if s.kind is .Picture {
+                    s.finish_ink()
+                    s.remember()
                     s.turn = (s.turn + 1u8) % 4u8
                     s.turn_crop()
                     s.turn_marks()
                     s.clear_draft()
                     s.drawing = false
-                    s.finish_ink()
                     s.left = 0.0
                     s.top = 0.0
                 }
@@ -422,6 +513,7 @@ impl ui.App<Msg> for App {
             }
             .CropConfirm => {
                 if s.kind is .Picture && s.cropping && s.other == "" && s.drafted {
+                    s.remember()
                     let nx = if s.cropped { s.crop_x + s.draft_x * s.crop_w } else { s.draft_x }
                     let ny = if s.cropped { s.crop_y + s.draft_y * s.crop_h } else { s.draft_y }
                     let nw = if s.cropped { s.draft_w * s.crop_w } else { s.draft_w }
@@ -496,6 +588,7 @@ impl ui.App<Msg> for App {
                             dx * dx + dy * dy >= 0.0001
                         }
                     if keep {
+                        s.remember()
                         s.marks.push(Mark {
                             tool: s.draft.tool, ink: s.draft.ink
                             x0: s.draft.x0, y0: s.draft.y0, x1: s.draft.x1, y1: s.draft.y1
@@ -531,6 +624,8 @@ impl ui.App<Msg> for App {
                     s.top = s.hold_top - dy.to_f64()
                 }
             }
+            .Undo => s.undo_edit()
+            .Redo => s.redo_edit()
             .Accept => {
                 if s.query != "" && s.lines.len() > 0 {
                     s.goto = .Some(s.lines[0].number)
