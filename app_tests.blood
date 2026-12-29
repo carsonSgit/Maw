@@ -370,7 +370,7 @@ priv fn drag_crop(mut w: ui.Scene<Msg>, mut app: App) {
 test "crop button enters crop mode" {
     let app = crop_picture()
     let w = ui.Scene.open<Msg>(1024, app.w, app.h)
-    click(mut w, mut app, app.w - 198.0, 26.0)
+    click(mut w, mut app, app.w - 232.0, 26.0)
     assert app.cropping
     assert !app.cropped
 }
@@ -495,4 +495,134 @@ test "a second crop composes with the first" {
     send(mut w, mut app, Msg.CropConfirm)
     assert near(app.crop_x, 0.1)
     assert near(app.laid_w(), 400.0)
+}
+
+priv fn drag_mark(mut w: ui.Scene<Msg>, mut app: App) {
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Down { x: 270.0, y: 168.0 })
+    w.input(mut app, ui.Input.Move { x: 550.0, y: 392.0 })
+    w.input(mut app, ui.Input.Up { x: 550.0, y: 392.0 })
+}
+
+test "markup button enters markup mode" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    click(mut w, mut app, app.w - 198.0, 26.0)
+    assert app.marking
+    assert app.marks.len() == 0
+}
+
+test "pen, rectangle, oval, and arrow stay on the picture" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    drag_mark(mut w, mut app)
+    assert app.marks.len() == 1
+    assert app.marks[0].tool is .Pen
+    assert app.marks[0].pts.len() >= 2
+    send(mut w, mut app, Msg.MarkTool { tool: .Rect })
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.MarkEnd)
+    send(mut w, mut app, Msg.MarkTool { tool: .Oval })
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.MarkEnd)
+    send(mut w, mut app, Msg.MarkTool { tool: .Arrow })
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.MarkEnd)
+    assert app.marks.len() == 4
+    assert app.marks[1].tool is .Rect
+    assert app.marks[2].tool is .Oval
+    assert app.marks[3].tool is .Arrow
+    assert near(app.marks[1].x0, 0.1)
+    assert near(app.marks[1].y0, 0.1)
+    assert near(app.marks[1].x1, 0.5)
+    assert near(app.marks[1].y1, 0.5)
+    send(mut w, mut app, Msg.Mark)
+    assert !app.marking
+    assert app.marks.len() == 4
+}
+
+test "text markup keeps the typed words and the chosen color" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    send(mut w, mut app, Msg.MarkInk { ink: 4u8 })
+    send(mut w, mut app, Msg.MarkTool { tool: .Text })
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    assert app.inking
+    send(mut w, mut app, Msg.MarkType { text: "Look" })
+    send(mut w, mut app, Msg.MarkCommit)
+    assert !app.inking
+    assert app.marks.len() == 1
+    assert app.marks[0].tool is .Text
+    assert app.marks[0].ink == 4u8
+    assert app.marks[0].text == "Look"
+    assert near(app.marks[0].x0, 0.1)
+    assert near(app.marks[0].y0, 0.1)
+}
+
+test "markup stays off while two pictures are compared" {
+    let app = crop_picture()
+    app.other = "/b.png"
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    assert !app.marking
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.MarkEnd)
+    assert app.marks.len() == 0
+}
+
+test "dragging while marking does not pan the picture" {
+    let app = overflow_picture()
+    app.pic_w = 2000.0
+    app.pic_h = 1500.0
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Down { x: 400.0, y: 400.0 })
+    w.input(mut app, ui.Input.Move { x: 300.0, y: 340.0 })
+    w.input(mut app, ui.Input.Up { x: 300.0, y: 340.0 })
+    assert near(app.left, 0.0)
+    assert app.top == 0.0
+    assert app.marking
+}
+
+test "rotate turns markup with the picture" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    send(mut w, mut app, Msg.MarkTool { tool: .Rect })
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.MarkEnd)
+    send(mut w, mut app, Msg.Rotate)
+    assert app.turn == 1u8
+    assert app.marks.len() == 1
+    assert near(app.marks[0].x0, 0.9)
+    assert near(app.marks[0].y0, 0.1)
+    assert near(app.marks[0].x1, 0.5)
+    assert near(app.marks[0].y1, 0.5)
+}
+
+test "PDF has no markup mode" {
+    let app = App { kind: .Pdf, name: "a.pdf", w: 1120.0, h: 740.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    assert !app.marking
+}
+
+test "starting crop leaves markup mode" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    assert app.marking
+    send(mut w, mut app, Msg.Crop)
+    assert app.cropping
+    assert !app.marking
 }

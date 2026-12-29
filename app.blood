@@ -45,6 +45,23 @@ pub struct Shot {
     pub img_h: f32 = 0.0
 }
 
+@derive(Copy, Eq)
+pub struct Spot { pub x: f32, pub y: f32 }
+
+@derive(Copy, Eq)
+pub enum Tool { Pen, Rect, Oval, Arrow, Text }
+
+pub struct Mark {
+    pub tool: Tool = Tool.Pen
+    pub ink: u8 = 0u8
+    pub x0: f32 = 0.0
+    pub y0: f32 = 0.0
+    pub x1: f32 = 0.0
+    pub y1: f32 = 0.0
+    pub text: str = ""
+    pub pts: Vec<Spot> = []
+}
+
 pub struct App {
     pub kind: Kind = Kind.Empty
     pub path: str = ""
@@ -77,6 +94,13 @@ pub struct App {
     pub draft_h: f32 = 0.0
     pub crop_ax: f32 = 0.0
     pub crop_ay: f32 = 0.0
+    pub marking: bool = false
+    pub tool: Tool = Tool.Pen
+    pub ink: u8 = 0u8
+    pub drawing: bool = false
+    pub inking: bool = false
+    pub draft: Mark = Mark {}
+    pub marks: Vec<Mark> = []
     pub hold_left: f32 = 0.0
     pub hold_top: f64 = 0.0
     pub count: u64 = 0
@@ -121,6 +145,16 @@ pub enum Msg {
     CropTo { x: f32, y: f32 }
     CropConfirm
     CropCancel
+    Mark
+    MarkTool { tool: Tool }
+    MarkInk { ink: u8 }
+    MarkFrom { x: f32, y: f32 }
+    MarkTo { x: f32, y: f32 }
+    MarkEnd
+    MarkType { text: str }
+    MarkBack
+    MarkCommit
+    MarkDrop
     Hold
     Pan { dx: f32, dy: f32 }
     Accept
@@ -201,6 +235,51 @@ priv fn App.turn_crop(mut a: App) {
 priv fn App.drop_crop_mode(mut a: App) {
     a.cropping = false
     a.clear_draft()
+}
+
+/// Pointer position as a fraction of the full turned picture, including any crop.
+priv fn App.pic_full(a: App, x: f32, y: f32) -> (f32, f32) {
+    let (sx, sy) = a.pic_frac(x, y)
+    if a.crop_laid() { (a.crop_x + sx * a.crop_w, a.crop_y + sy * a.crop_h) } else { (sx, sy) }
+}
+
+priv fn turn_spot(x: f32, y: f32) -> (f32, f32) { (1.0 - y, x) }
+
+priv fn App.turn_marks(mut a: App) {
+    for m in mut a.marks {
+        let (x0, y0) = turn_spot(m.x0, m.y0)
+        let (x1, y1) = turn_spot(m.x1, m.y1)
+        m.x0 = x0
+        m.y0 = y0
+        m.x1 = x1
+        m.y1 = y1
+        for p in mut m.pts {
+            let (px, py) = turn_spot(p.x, p.y)
+            p.x = px
+            p.y = py
+        }
+    }
+}
+
+priv fn App.drop_mark_mode(mut a: App) {
+    a.marking = false
+    a.drawing = false
+    a.inking = false
+    a.draft = Mark {}
+}
+
+priv fn App.finish_ink(mut a: App) {
+    if a.inking && a.draft.text != "" {
+        a.marks.push(Mark { tool: Tool.Text, ink: a.draft.ink, x0: a.draft.x0, y0: a.draft.y0, text: a.draft.text.clone() })
+    }
+    a.inking = false
+    a.draft = Mark {}
+}
+
+priv fn far_enough(a: Spot, b: Spot) -> bool {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    dx * dx + dy * dy >= 0.000016
 }
 
 /// Scale that fits a picture in the window at zoom 1.0. Never larger than native size.
@@ -309,7 +388,10 @@ impl ui.App<Msg> for App {
                 if s.kind is .Picture {
                     s.turn = (s.turn + 1u8) % 4u8
                     s.turn_crop()
+                    s.turn_marks()
                     s.clear_draft()
+                    s.drawing = false
+                    s.finish_ink()
                     s.left = 0.0
                     s.top = 0.0
                 }
@@ -318,6 +400,7 @@ impl ui.App<Msg> for App {
                 if s.kind is .Picture && s.other == "" {
                     if s.cropping { s.drop_crop_mode() }
                     else {
+                        s.drop_mark_mode()
                         s.cropping = true
                         s.clear_draft()
                     }
@@ -357,12 +440,93 @@ impl ui.App<Msg> for App {
             .CropCancel => {
                 if s.cropping { s.drop_crop_mode() }
             }
+            .Mark => {
+                if s.kind is .Picture && s.other == "" {
+                    if s.marking { s.finish_ink(); s.drop_mark_mode() }
+                    else {
+                        s.drop_crop_mode()
+                        s.marking = true
+                    }
+                }
+            }
+            .MarkTool { tool } => {
+                if s.kind is .Picture && s.marking && s.other == "" {
+                    s.finish_ink()
+                    s.drawing = false
+                    s.draft = Mark {}
+                    s.tool = tool
+                }
+            }
+            .MarkInk { ink } => {
+                if s.kind is .Picture && s.marking && s.other == "" && ink < 7u8 { s.ink = ink }
+            }
+            .MarkFrom { x, y } => {
+                if s.kind is .Picture && s.marking && s.other == "" && !s.cropping {
+                    s.finish_ink()
+                    let (fx, fy) = s.pic_full(x, y)
+                    if s.tool is .Text {
+                        s.inking = true
+                        s.draft = Mark { tool: Tool.Text, ink: s.ink, x0: fx, y0: fy }
+                    } else {
+                        s.drawing = true
+                        s.draft = Mark { tool: s.tool, ink: s.ink, x0: fx, y0: fy, x1: fx, y1: fy }
+                        if s.tool is .Pen { s.draft.pts.push(Spot { x: fx, y: fy }) }
+                    }
+                }
+            }
+            .MarkTo { x, y } => {
+                if s.kind is .Picture && s.marking && s.drawing && s.other == "" {
+                    let (fx, fy) = s.pic_full(x, y)
+                    s.draft.x1 = fx
+                    s.draft.y1 = fy
+                    if s.draft.tool is .Pen {
+                        let next = Spot { x: fx, y: fy }
+                        if s.draft.pts.len() == 0 || far_enough(s.draft.pts[s.draft.pts.len() - 1], next) {
+                            if s.draft.pts.len() < 200 { s.draft.pts.push(next) }
+                        }
+                    }
+                }
+            }
+            .MarkEnd => {
+                if s.drawing {
+                    let keep = if s.draft.tool is .Pen { s.draft.pts.len() >= 2 }
+                        else {
+                            let dx = s.draft.x1 - s.draft.x0
+                            let dy = s.draft.y1 - s.draft.y0
+                            dx * dx + dy * dy >= 0.0001
+                        }
+                    if keep {
+                        s.marks.push(Mark {
+                            tool: s.draft.tool, ink: s.draft.ink
+                            x0: s.draft.x0, y0: s.draft.y0, x1: s.draft.x1, y1: s.draft.y1
+                            pts: s.draft.pts.clone()
+                        })
+                    }
+                    s.drawing = false
+                    s.draft = Mark {}
+                }
+            }
+            .MarkType { text } => {
+                if s.inking { s.draft.text = text.clone() }
+            }
+            .MarkBack => {
+                if s.inking && s.draft.text.len() > 0 {
+                    let cut = std.text.floor_char_boundary(s.draft.text, s.draft.text.len() - 1)
+                    s.draft.text = s.draft.text[0..cut].clone()
+                }
+            }
+            .MarkCommit => s.finish_ink()
+            .MarkDrop => {
+                s.inking = false
+                s.drawing = false
+                s.draft = Mark {}
+            }
             .Hold => {
                 s.hold_left = s.left
                 s.hold_top = s.top
             }
             .Pan { dx, dy } => {
-                if s.kind is .Picture && !s.cropping {
+                if s.kind is .Picture && !s.cropping && !s.marking {
                     s.left = s.hold_left - dx
                     s.top = s.hold_top - dy.to_f64()
                 }

@@ -60,6 +60,9 @@ priv fn against(path: str, mut app: App, mut doc: Doc, mut shelf: Shelf) -> bool
     app.dirty = true
     app.cropping = false
     app.drafted = false
+    app.marking = false
+    app.drawing = false
+    app.inking = false
     app.other = path.clone()
     if words { doc.ask(app); doc.against(move map); return true }
     let _ = try std.ReadMap.close(move map)
