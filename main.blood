@@ -58,6 +58,8 @@ priv fn against(path: str, mut app: App, mut doc: Doc, mut shelf: Shelf) -> bool
     app.cursor = 0
     app.zoom = 1.0
     app.dirty = true
+    app.cropping = false
+    app.drafted = false
     app.other = path.clone()
     if words { doc.ask(app); doc.against(move map); return true }
     let _ = try std.ReadMap.close(move map)
@@ -131,7 +133,10 @@ priv fn note(app: App, doc: Doc, shelf: Shelf) -> str {
             full
         }
         .Pdf => "${commas(shelf.sizes.len() / 2)} pages, $size"
-        .Picture => if shelf.sizes.len() > 1 && shelf.sizes[0] >= 1.0 && doc.kind is .Picture { "${shelf.sizes[0].to_u64()} by ${shelf.sizes[1].to_u64()}, $size" } else { size }
+        .Picture => if shelf.sizes.len() > 1 && shelf.sizes[0] >= 1.0 && doc.kind is .Picture {
+            if app.crop_laid() { "${app.laid_w().to_u64()} by ${app.laid_h().to_u64()}, $size" }
+            else { "${shelf.sizes[0].to_u64()} by ${shelf.sizes[1].to_u64()}, $size" }
+        } else { size }
         _ => size
     }
 }

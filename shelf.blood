@@ -217,6 +217,15 @@ pub fn Shelf.fill(mut s: Shelf, mut app: App, mut sh: ui.Window) needs { Mac, ui
         let x = if w > app.w { -app.left } else { (app.w - w) / 2.0 }
         let y = if h > app.body_h() { -(app.top.to_f32()) } else { (app.body_h() - h) / 2.0 }
         let shot = Shot { page: 0, x, y, w, h, image: s.prints[0].image, marks: [] }
+        if app.crop_laid() {
+            shot.img_w = w / app.crop_w
+            shot.img_h = h / app.crop_h
+            shot.img_x = -app.crop_x * shot.img_w
+            shot.img_y = -app.crop_y * shot.img_h
+        } else {
+            shot.img_w = w
+            shot.img_h = h
+        }
         if s.others.len() > 1 && s.others[0] >= 1.0 {
             shot.over = s.prints[s.prints.len() - 1].image
             let ow = if app.turn % 2u8 == 1u8 { s.others[1] } else { s.others[0] }

@@ -352,3 +352,147 @@ test "actual size after a quarter-turn uses the swapped native size" {
     assert near(app.laid_w() * app.picture_fit() * app.zoom, app.laid_w())
     assert near(app.laid_h() * app.picture_fit() * app.zoom, app.laid_h())
 }
+
+priv fn crop_picture() -> App {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, pic_w: 1000.0, pic_h: 800.0 }
+    app.shots.push(Shot { page: 0, x: 200.0, y: 60.0, w: 700.0, h: 560.0, image: .None, marks: [] })
+    app
+}
+
+priv fn drag_crop(mut w: ui.Scene<Msg>, mut app: App) {
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Down { x: 270.0, y: 168.0 })
+    w.input(mut app, ui.Input.Move { x: 550.0, y: 392.0 })
+    w.input(mut app, ui.Input.Up { x: 550.0, y: 392.0 })
+}
+
+test "crop button enters crop mode" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    click(mut w, mut app, app.w - 198.0, 26.0)
+    assert app.cropping
+    assert !app.cropped
+}
+
+test "dragging a crop rectangle then confirming shows the cropped size" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Crop)
+    drag_crop(mut w, mut app)
+    assert app.drafted
+    assert near(app.draft_x, 0.1)
+    assert near(app.draft_y, 0.1)
+    assert near(app.draft_w, 0.4)
+    assert near(app.draft_h, 0.4)
+    send(mut w, mut app, Msg.CropConfirm)
+    assert app.cropped
+    assert !app.cropping
+    assert near(app.crop_x, 0.1)
+    assert near(app.crop_y, 0.1)
+    assert near(app.laid_w(), 400.0)
+    assert near(app.laid_h(), 320.0)
+    assert near(app.zoom, 1.0)
+}
+
+test "cancel leaves the picture uncropped" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Crop)
+    drag_crop(mut w, mut app)
+    send(mut w, mut app, Msg.CropCancel)
+    assert !app.cropping
+    assert !app.cropped
+    assert near(app.laid_w(), 1000.0)
+    assert near(app.laid_h(), 800.0)
+}
+
+test "Escape cancels crop and Enter confirms it" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    send(mut w, mut app, Msg.Crop)
+    drag_crop(mut w, mut app)
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Key { key: .Escape, mods: ui.Mods {} })
+    assert !app.cropping
+    assert !app.cropped
+    send(mut w, mut app, Msg.Crop)
+    drag_crop(mut w, mut app)
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Key { key: .Enter, mods: ui.Mods {} })
+    assert app.cropped
+    assert near(app.laid_w(), 400.0)
+}
+
+test "crop stays off while two pictures are compared" {
+    let app = crop_picture()
+    app.other = "/b.png"
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Crop)
+    assert !app.cropping
+    click(mut w, mut app, app.w - 164.0, 26.0)
+    assert !app.cropping
+    send(mut w, mut app, Msg.CropFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.CropTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.CropConfirm)
+    assert !app.cropped
+}
+
+test "dragging while cropping does not pan the picture" {
+    let app = overflow_picture()
+    app.pic_w = 2000.0
+    app.pic_h = 1500.0
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Crop)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Down { x: 400.0, y: 400.0 })
+    w.input(mut app, ui.Input.Move { x: 300.0, y: 340.0 })
+    w.input(mut app, ui.Input.Up { x: 300.0, y: 340.0 })
+    assert near(app.left, 0.0)
+    assert app.top == 0.0
+    assert app.cropping
+}
+
+test "rotate after a crop keeps the cropped region and swaps its size" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Crop)
+    send(mut w, mut app, Msg.CropFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.CropTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.CropConfirm)
+    send(mut w, mut app, Msg.Rotate)
+    assert app.turn == 1u8
+    assert app.cropped
+    assert near(app.crop_x, 0.5)
+    assert near(app.crop_y, 0.1)
+    assert near(app.crop_w, 0.4)
+    assert near(app.crop_h, 0.4)
+    assert near(app.laid_w(), 320.0)
+    assert near(app.laid_h(), 400.0)
+}
+
+test "PDF has no crop mode" {
+    let app = App { kind: .Pdf, name: "a.pdf", w: 1120.0, h: 740.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Crop)
+    assert !app.cropping
+}
+
+test "a second crop composes with the first" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Crop)
+    send(mut w, mut app, Msg.CropFrom { x: 200.0, y: 112.0 })
+    send(mut w, mut app, Msg.CropTo { x: 900.0, y: 672.0 })
+    send(mut w, mut app, Msg.CropConfirm)
+    assert near(app.crop_w, 1.0)
+    app.shots[0] = Shot { page: 0, x: 200.0, y: 60.0, w: 700.0, h: 560.0, image: .None, marks: [] }
+    send(mut w, mut app, Msg.Crop)
+    send(mut w, mut app, Msg.CropFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.CropTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.CropConfirm)
+    assert near(app.crop_x, 0.1)
+    assert near(app.laid_w(), 400.0)
+}
