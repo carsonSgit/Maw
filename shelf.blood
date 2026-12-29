@@ -142,7 +142,9 @@ pub fn Shelf.fill(mut s: Shelf, mut app: App, mut sh: ui.Window) needs { Mac, ui
     app.progress = 1.0
     if app.kind is .Picture {
         if s.sizes.len() < 2 || s.sizes[0] < 1.0 { return }
-        let fit = std.num.min(std.num.min((app.w - 48.0) / s.sizes[0], (app.body_h() - 48.0) / s.sizes[1]), 1.0) * app.zoom
+        app.pic_w = s.sizes[0]
+        app.pic_h = s.sizes[1]
+        let fit = app.picture_fit() * app.zoom
         let w = s.sizes[0] * fit
         let h = s.sizes[1] * fit
         app.wide = if w > app.w { w } else { 0.0 }

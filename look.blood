@@ -171,6 +171,24 @@ priv fn share_at(s: App, by: f64) -> f64 {
     if most <= 0.0 { 0.0 } else { std.num.max(std.num.min((s.top + by) / most, 1.0), 0.0) }
 }
 
+priv fn picture_zoom(mut v: ui.View<Msg>, c: Ink) {
+    v.row("zoom", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }) { v =>
+        zoom_btn(mut v, c, "out", "minus.magnifyingglass", "Zoom out", Msg.Zoom { by: 0.8 })
+        zoom_btn(mut v, c, "in", "plus.magnifyingglass", "Zoom in", Msg.Zoom { by: 1.25 })
+        zoom_btn(mut v, c, "fit", "arrow.down.right.and.arrow.up.left", "Fit", Msg.Zoom { by: 0.0 })
+        zoom_btn(mut v, c, "actual", "1.magnifyingglass", "Actual size", Msg.Actual)
+    }
+}
+
+priv fn zoom_btn(mut v: ui.View<Msg>, c: Ink, key: str, symbol: str, label: str, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center
+        style: v.style(ui.Style { bg: .Some(c.raised), hover_bg: .Some(c.line), border: .Some(c.line), border_w: 1.0, radius: 8.0, squircle: true }) }) { v =>
+        v.on_click(move msg)
+        v.describe(0u8, label)
+        v.system_symbol("i", symbol, 16.0, 13.0, 5u8, ui.IconTint.Color { color: c.text })
+    }
+}
+
 priv fn bar(s: App, mut v: ui.View<Msg>, c: Ink) {
     v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR - 1.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 94.0, right: 14.0 } }) { v =>
         let bold = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(c.text) })
@@ -181,6 +199,7 @@ priv fn bar(s: App, mut v: ui.View<Msg>, c: Ink) {
         }
         v.text("note", s.note, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c.muted) }))
         v.space()
+        if s.kind is .Picture { picture_zoom(mut v, c) }
         if s.other != "" {
             v.row("done", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0 }
                 style: v.style(ui.Style { bg: .Some(c.raised), hover_bg: .Some(c.line), border: .Some(c.line), border_w: 1.0, radius: 8.0, squircle: true }) }) { v =>
