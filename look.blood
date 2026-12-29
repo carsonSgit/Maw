@@ -172,7 +172,13 @@ priv fn keys(s: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 61u32 }, cmd, Msg.Zoom { by: 1.25 })
     v.key(.Char { ch: 45u32 }, cmd, Msg.Zoom { by: 0.8 })
     v.key(.Char { ch: 48u32 }, cmd, Msg.Zoom { by: 0.0 })
-    if s.kind is .Picture { v.key(.Char { ch: 114u32 }, cmd, Msg.Rotate) }
+    if s.kind is .Picture {
+        v.key(.Char { ch: 114u32 }, cmd, Msg.Rotate)
+        v.key(.Char { ch: 122u32 }, cmd, Msg.Undo)
+        let redo = ui.Mods { cmd: true, shift: true }
+        v.key(.Char { ch: 122u32 }, redo, Msg.Redo)
+        v.key(.Char { ch: 90u32 }, redo, Msg.Redo)
+    }
     if s.query == "" && !s.inking {
         v.key(.Left, none, Msg.Step { by: -1 })
         v.key(.Right, none, Msg.Step { by: 1 })

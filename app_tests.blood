@@ -626,3 +626,151 @@ test "starting crop leaves markup mode" {
     assert app.cropping
     assert !app.marking
 }
+
+test "undo and redo reverse a rotate" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0, pic_w: 4000.0, pic_h: 3000.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Rotate)
+    assert app.turn == 1u8
+    send(mut w, mut app, Msg.Undo)
+    assert app.turn == 0u8
+    assert near(app.laid_w(), 4000.0)
+    assert near(app.laid_h(), 3000.0)
+    send(mut w, mut app, Msg.Redo)
+    assert app.turn == 1u8
+    assert near(app.laid_w(), 3000.0)
+    assert near(app.laid_h(), 4000.0)
+}
+
+test "undo and redo reverse a crop" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Crop)
+    send(mut w, mut app, Msg.CropFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.CropTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.CropConfirm)
+    assert app.cropped
+    assert near(app.laid_w(), 400.0)
+    send(mut w, mut app, Msg.Undo)
+    assert !app.cropped
+    assert near(app.laid_w(), 1000.0)
+    assert near(app.laid_h(), 800.0)
+    send(mut w, mut app, Msg.Redo)
+    assert app.cropped
+    assert near(app.crop_x, 0.1)
+    assert near(app.laid_w(), 400.0)
+}
+
+test "undo and redo reverse a markup stroke" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    send(mut w, mut app, Msg.MarkTool { tool: .Rect })
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.MarkEnd)
+    assert app.marks.len() == 1
+    send(mut w, mut app, Msg.Undo)
+    assert app.marks.len() == 0
+    send(mut w, mut app, Msg.Redo)
+    assert app.marks.len() == 1
+    assert app.marks[0].tool is .Rect
+    assert near(app.marks[0].x0, 0.1)
+}
+
+test "undo and redo reverse text markup" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    send(mut w, mut app, Msg.MarkTool { tool: .Text })
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkType { text: "Look" })
+    send(mut w, mut app, Msg.MarkCommit)
+    assert app.marks.len() == 1
+    send(mut w, mut app, Msg.Undo)
+    assert app.marks.len() == 0
+    send(mut w, mut app, Msg.Redo)
+    assert app.marks.len() == 1
+    assert app.marks[0].text == "Look"
+}
+
+test "undo restores markup after a rotate" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    send(mut w, mut app, Msg.MarkTool { tool: .Rect })
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.MarkEnd)
+    send(mut w, mut app, Msg.Rotate)
+    assert near(app.marks[0].x0, 0.9)
+    send(mut w, mut app, Msg.Undo)
+    assert app.turn == 0u8
+    assert app.marks.len() == 1
+    assert near(app.marks[0].x0, 0.1)
+    assert near(app.marks[0].y0, 0.1)
+}
+
+test "a new edit clears redo" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Rotate)
+    send(mut w, mut app, Msg.Undo)
+    assert app.turn == 0u8
+    send(mut w, mut app, Msg.Rotate)
+    send(mut w, mut app, Msg.Redo)
+    assert app.turn == 1u8
+}
+
+test "Command-Z undoes and Shift-Command-Z redoes a rotate" {
+    let app = App { kind: .Picture, name: "a.png", w: 1120.0, h: 740.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    send(mut w, mut app, Msg.Rotate)
+    assert app.turn == 1u8
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 122u32 }, mods: ui.Mods { cmd: true } })
+    assert app.turn == 0u8
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 122u32 }, mods: ui.Mods { cmd: true, shift: true } })
+    assert app.turn == 1u8
+}
+
+test "undo with an empty stack leaves the picture unchanged" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Undo)
+    send(mut w, mut app, Msg.Redo)
+    assert app.turn == 0u8
+    assert !app.cropped
+    assert app.marks.len() == 0
+}
+
+test "undo does nothing for a PDF" {
+    let app = App { kind: .Pdf, name: "a.pdf", w: 1120.0, h: 740.0 }
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Rotate)
+    send(mut w, mut app, Msg.Undo)
+    assert app.turn == 0u8
+    let sh = ui.FakeShell {}
+    let _ = w.step(app, mut sh, ui.OutlineText { advance: 8.5 })
+    w.input(mut app, ui.Input.Key { key: .Char { ch: 122u32 }, mods: ui.Mods { cmd: true } })
+    assert app.turn == 0u8
+}
+
+test "Command-Z drops an unfinished markup stroke before undoing" {
+    let app = crop_picture()
+    let w = ui.Scene.open<Msg>(1024, app.w, app.h)
+    send(mut w, mut app, Msg.Mark)
+    send(mut w, mut app, Msg.MarkTool { tool: .Rect })
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkTo { x: 550.0, y: 392.0 })
+    send(mut w, mut app, Msg.MarkEnd)
+    send(mut w, mut app, Msg.MarkFrom { x: 270.0, y: 168.0 })
+    send(mut w, mut app, Msg.MarkTo { x: 400.0, y: 300.0 })
+    assert app.drawing
+    send(mut w, mut app, Msg.Undo)
+    assert !app.drawing
+    assert app.marks.len() == 1
+    send(mut w, mut app, Msg.Undo)
+    assert app.marks.len() == 0
+}
