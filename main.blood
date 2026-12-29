@@ -153,6 +153,59 @@ priv fn show_sheet(mut app: App, mut doc: Doc) needs { std.sys.Fs } {
     app.kind = .Table
 }
 
+priv fn stem_of(name: str) -> str {
+    let e = ending(name)
+    if e != "" && name.len() > e.len() + 1 { name[0..name.len() - e.len() - 1].clone() } else { name.clone() }
+}
+
+priv fn suggest_save(name: str) -> str { "${stem_of(name)}-edited.png" }
+
+/// Waits for a decode job and copies its RGBA pixels.
+priv fn take_rgba(job: i32) -> Option<(Vec<u8>, u64, u64)> needs { Mac } {
+    let size: [u32; 2] = [0u32, 0u32]
+    let state = 0
+    loop {
+        state = Mac.job(job, mut size[0..2])
+        if state != 0 { break }
+    }
+    if state < 0 { return .None }
+    let w = size[0].to_u64()
+    let h = size[1].to_u64()
+    if w == 0 || h == 0 { return .None }
+    let px = std.Vec.filled<u8>(w * h * 4, 0u8)
+    if Mac.job_take(job, mut px.slice_mut(0, w * h * 4)) == 0 { return .None }
+    .Some((move px, w, h))
+}
+
+/// Full-size pixels for save: ImageIO first, then a large Quick Look preview.
+priv fn decode_full(path: str) -> Option<(Vec<u8>, u64, u64)> needs { Mac } {
+    let p = std.bytes.of_str(path)
+    if take_rgba(Mac.image_full(p.view_of())) is .Some(got) { return .Some(got) }
+    take_rgba(Mac.preview(p.view_of(), 20000u32))
+}
+
+/// Writes rotation, crop, and markup at the picture's full pixel size.
+priv fn save_picture(app: App, dest: str) -> bool needs { Mac } {
+    let .Some((px, w, h)) = decode_full(app.path) else { return false }
+    let (baked, bw, bh) = bake_picture(px.view_of(), w, h, app.turn, app.cropped, app.crop_x, app.crop_y, app.crop_w, app.crop_h, app.marks)
+    if bw == 0 || bh == 0 { return false }
+    Mac.write_image(std.bytes.of_str(dest).view_of(), baked.view_of(), bw.to_u32(), bh.to_u32()) != 0
+}
+
+priv fn after_write(ok: bool, dest: str, mut app: App, mut doc: Doc, mut shelf: Shelf, mut sh: ui.Window) needs { std.sys.Host, Mac, ui.WindowHost } {
+    let next = app.after_save.clone()
+    app.after_save = .None
+    app.pending = .None
+    app.asking = false
+    if ok {
+        load(dest, mut app, mut doc, mut shelf, mut sh)
+        if next is .Some(path) { app.open = .Some(path) }
+    } else if next is .Some(path) {
+        app.pending = .Some(path)
+        app.asking = true
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { Mac } { provide { ui.WindowHost } { run() } }
@@ -190,19 +243,53 @@ priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } 
         if !sh.poll_inputs(if doc.is_busy() { 0u64 } else if busy { 1u64 } else { 40u64 }, mut into, mut w, mut app, text) { break }
         let n = Mac.take_path(mut inbox.slice_mut(0, 4096))
         if n > 0 {
-            let from: u64 = if inbox[0] == 1u8 { 1 } else { 0 }
-            let path = say(inbox.view_of(), from, n.to_u64())
-            let done = from == 1 && app.kind != .Empty && path != app.path && against(path, mut app, mut doc, mut shelf)
-            if done { mark = (stamp(app.path), stamp(app.other)) } else { app.open = .Some(path) }
+            if inbox[0] == 2u8 {
+                let dest = say(inbox.view_of(), 1, n.to_u64())
+                let ok = dest != "" && save_picture(app, dest)
+                after_write(ok, dest, mut app, mut doc, mut shelf, mut sh)
+                sheet = app.table.clone()
+                mark = (stamp(app.path), stamp(app.other))
+            } else {
+                let from: u64 = if inbox[0] == 1u8 { 1 } else { 0 }
+                let path = say(inbox.view_of(), from, n.to_u64())
+                let done = from == 1 && app.kind != .Empty && path != app.path && against(path, mut app, mut doc, mut shelf)
+                if done { mark = (stamp(app.path), stamp(app.other)) } else { app.open = .Some(path) }
+            }
         }
         if app.choose { app.choose = false; let _ = Mac.choose() }
+        if app.saving == 2u8 {
+            app.saving = 0
+            let dest = app.path.clone()
+            let ok = dest != "" && save_picture(app, dest)
+            after_write(ok, dest, mut app, mut doc, mut shelf, mut sh)
+            sheet = app.table.clone()
+            mark = (stamp(app.path), stamp(app.other))
+        } else if app.saving == 1u8 {
+            app.saving = 0
+            if app.pending is .Some(path) { app.after_save = .Some(path.clone()) }
+            if Mac.save_panel(std.bytes.of_str(suggest_save(app.name)).view_of()) == 0 {
+                if app.after_save is .Some(path) {
+                    app.pending = .Some(path.clone())
+                    app.asking = true
+                    app.after_save = .None
+                }
+            }
+        }
         if app.open is .Some(asked) {
             let path = asked.clone()
             app.open = .None
-            load(path, mut app, mut doc, mut shelf, mut sh)
-            sheet = app.table.clone()
-            if args.len() > 1 && !shown { let _ = against(resolved(args[1]), mut app, mut doc, mut shelf) }
-            mark = (stamp(path), stamp(app.other))
+            if app.asking {
+                app.pending = .Some(path)
+            } else if app.edited() {
+                app.pending = .Some(path)
+                app.asking = true
+                app.dirty = true
+            } else {
+                load(path, mut app, mut doc, mut shelf, mut sh)
+                sheet = app.table.clone()
+                if args.len() > 1 && !shown { let _ = against(resolved(args[1]), mut app, mut doc, mut shelf) }
+                mark = (stamp(path), stamp(app.other))
+            }
         }
         if app.path != "" {
             let cut = shrunk(app.path, mapped(app, doc)) || shrunk(app.other, doc.other.len())
@@ -211,8 +298,10 @@ priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, Mac, ui.WindowHost } 
                 let now = (stamp(app.path), stamp(app.other))
                 if (cut || now != mark) && now.0.1 > 0 {
                     mark = now
-                    reopen(mut app, mut doc, mut shelf, mut sh, now)
-                    sheet = ""
+                    if cut || !app.edited() {
+                        reopen(mut app, mut doc, mut shelf, mut sh, now)
+                        sheet = ""
+                    }
                 }
             }
         }

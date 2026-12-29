@@ -139,6 +139,39 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
         }
         scrollbar(s, mut v, c)
         if s.strip > 0 { strip(s, mut v, c) }
+        if s.asking { ask_save(s, mut v, c) }
+        if s.confirm_replace { ask_replace(s, mut v, c) }
+    }
+}
+
+priv fn ask_save(s: App, mut v: ui.View<Msg>, c: Ink) {
+    v.col("ask", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center
+        style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.with_alpha(c.bg, 0.55)) }) }) { v =>
+        v.col("card", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 12.0, pad: ui.Insets.all(20.0)
+            style: v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 12.0, squircle: true }) }) { v =>
+            v.text("lead", "Save changes to this picture?", v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(c.text) }))
+            v.text("hint", "Save As writes a new file. The original stays unless you replace it.", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c.muted) }))
+            v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { v =>
+                crop_say(mut v, c, "stay", "Cancel", Msg.Stay)
+                crop_say(mut v, c, "drop", "Don't Save", Msg.Discard)
+                crop_say(mut v, c, "save", "Save As", Msg.SaveAs)
+            }
+        }
+    }
+}
+
+priv fn ask_replace(s: App, mut v: ui.View<Msg>, c: Ink) {
+    v.col("replaceask", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center
+        style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.with_alpha(c.bg, 0.55)) }) }) { v =>
+        v.col("card", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 12.0, pad: ui.Insets.all(20.0)
+            style: v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 12.0, squircle: true }) }) { v =>
+            v.text("lead", "Replace the original file?", v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(c.text) }))
+            v.text("hint", "This writes rotation, crop, and markup over ${s.name}.", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c.muted) }))
+            v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { v =>
+                crop_say(mut v, c, "no", "Cancel", Msg.ReplaceCancel)
+                crop_say(mut v, c, "yes", "Replace", Msg.ReplaceOk)
+            }
+        }
     }
 }
 
@@ -154,7 +187,13 @@ priv fn keys(s: App, mut v: ui.View<Msg>) {
     v.key(.End, none, Msg.Drag { share: 1.0 })
     v.key(.Up, cmd, Msg.Drag { share: 0.0 })
     v.key(.Down, cmd, Msg.Drag { share: 1.0 })
-    if s.cropping {
+    if s.asking {
+        v.key(.Escape, none, Msg.Stay)
+        v.key(.Enter, none, Msg.SaveAs)
+    } else if s.confirm_replace {
+        v.key(.Escape, none, Msg.ReplaceCancel)
+        v.key(.Enter, none, Msg.ReplaceOk)
+    } else if s.cropping {
         v.key(.Escape, none, Msg.CropCancel)
         v.key(.Enter, none, Msg.CropConfirm)
     } else if s.inking {
@@ -175,9 +214,12 @@ priv fn keys(s: App, mut v: ui.View<Msg>) {
     if s.kind is .Picture {
         v.key(.Char { ch: 114u32 }, cmd, Msg.Rotate)
         v.key(.Char { ch: 122u32 }, cmd, Msg.Undo)
+        v.key(.Char { ch: 115u32 }, cmd, Msg.SaveAs)
         let redo = ui.Mods { cmd: true, shift: true }
         v.key(.Char { ch: 122u32 }, redo, Msg.Redo)
         v.key(.Char { ch: 90u32 }, redo, Msg.Redo)
+        v.key(.Char { ch: 115u32 }, redo, Msg.Replace)
+        v.key(.Char { ch: 83u32 }, redo, Msg.Replace)
     }
     if s.query == "" && !s.inking {
         v.key(.Left, none, Msg.Step { by: -1 })
@@ -291,6 +333,10 @@ priv fn bar(s: App, mut v: ui.View<Msg>, c: Ink) {
         }
         v.text("note", s.note, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c.muted) }))
         v.space()
+        if s.kind is .Picture && s.other == "" {
+            crop_say(mut v, c, "saveas", "Save As", Msg.SaveAs)
+            crop_say(mut v, c, "replace", "Replace", Msg.Replace)
+        }
         if s.kind is .Picture { picture_zoom(s, mut v, c) }
         if s.other != "" {
             v.row("done", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0 }

@@ -68,3 +68,59 @@ test "rotate_rgba turns pixels 90 degrees clockwise and swaps size" {
     assert sw == 2 && sh == 2
     assert same[0] == 1 && same[4] == 2 && same[8] == 3 && same[12] == 4
 }
+
+priv fn rgba_grid(w: u64, h: u64) -> Vec<u8> {
+    let px = std.Vec.filled<u8>(w * h * 4, 0u8)
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4
+            px[i] = (x * 20).to_u8()
+            px[i + 1] = (y * 20).to_u8()
+            px[i + 2] = 40u8
+            px[i + 3] = 255u8
+        }
+    }
+    px
+}
+
+test "crop_rgba keeps the chosen pixels at full size" {
+    let src = rgba_grid(8, 6)
+    let (cut, w, h) = crop_rgba(src.view_of(), 8, 6, 2, 1, 4, 3)
+    assert w == 4 && h == 3
+    assert cut.len() == 4 * 3 * 4
+    assert cut[0] == 40 && cut[1] == 20
+    assert cut[4] == 60 && cut[1 + 4] == 20
+}
+
+test "bake_picture rotates, crops, and keeps full pixel size" {
+    let src = rgba_grid(8, 4)
+    let (plain, pw, ph) = bake_picture(src.view_of(), 8, 4, 0u8, false, 0.0, 0.0, 1.0, 1.0, [])
+    assert pw == 8 && ph == 4
+    assert plain[0] == 0 && plain[1] == 0
+    let (turned, tw, th) = bake_picture(src.view_of(), 8, 4, 1u8, false, 0.0, 0.0, 1.0, 1.0, [])
+    assert tw == 4 && th == 8
+    let (cut, cw, ch) = bake_picture(src.view_of(), 8, 4, 0u8, true, 0.25, 0.0, 0.5, 1.0, [])
+    assert cw == 4 && ch == 4
+    assert cut[0] == 40
+}
+
+test "bake_picture paints markup onto the pixels" {
+    let src = rgba_grid(20, 20)
+    let marks: Vec<Mark> = [Mark { tool: Tool.Rect, ink: 0u8, x0: 0.1, y0: 0.1, x1: 0.8, y1: 0.8 }]
+    let (baked, w, h) = bake_picture(src.view_of(), 20, 20, 0u8, false, 0.0, 0.0, 1.0, 1.0, marks)
+    assert w == 20 && h == 20
+    let i = (2 * 20 + 2) * 4
+    assert baked[i] == 226 && baked[i + 1] == 61 && baked[i + 2] == 61
+    let mid = (10 * 20 + 10) * 4
+    assert baked[mid] == src[mid]
+}
+
+test "bake_picture writes text markup" {
+    let src = rgba_grid(40, 24)
+    let marks: Vec<Mark> = [Mark { tool: Tool.Text, ink: 5u8, x0: 0.1, y0: 0.1, text: "A" }]
+    let (baked, w, h) = bake_picture(src.view_of(), 40, 24, 0u8, false, 0.0, 0.0, 1.0, 1.0, marks)
+    assert w == 40 && h == 24
+    let changed = false
+    for i in 0..baked.len() { if baked[i] != src[i] { changed = true } }
+    assert changed
+}
