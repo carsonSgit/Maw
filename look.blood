@@ -157,6 +157,13 @@ priv fn keys(s: App, mut v: ui.View<Msg>) {
     if s.cropping {
         v.key(.Escape, none, Msg.CropCancel)
         v.key(.Enter, none, Msg.CropConfirm)
+    } else if s.inking {
+        v.key(.Escape, none, Msg.MarkDrop)
+        v.key(.Enter, none, Msg.MarkCommit)
+        v.key(.Backspace, none, Msg.MarkBack)
+    } else if s.marking {
+        v.key(.Escape, none, Msg.Mark)
+        v.key(.Enter, none, Msg.Accept)
     } else {
         v.key(.Escape, none, Msg.Back)
         v.key(.Enter, none, Msg.Accept)
@@ -166,7 +173,7 @@ priv fn keys(s: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 45u32 }, cmd, Msg.Zoom { by: 0.8 })
     v.key(.Char { ch: 48u32 }, cmd, Msg.Zoom { by: 0.0 })
     if s.kind is .Picture { v.key(.Char { ch: 114u32 }, cmd, Msg.Rotate) }
-    if s.query == "" {
+    if s.query == "" && !s.inking {
         v.key(.Left, none, Msg.Step { by: -1 })
         v.key(.Right, none, Msg.Step { by: 1 })
     }
@@ -183,8 +190,17 @@ priv fn picture_zoom(s: App, mut v: ui.View<Msg>, c: Ink) {
             if s.cropping {
                 crop_say(mut v, c, "confirm", "Confirm", Msg.CropConfirm)
                 crop_say(mut v, c, "cancel", "Cancel", Msg.CropCancel)
+            } else if s.marking {
+                crop_say(mut v, c, "done", "Done", Msg.Mark)
+                tool_btn(mut v, c, s, "pen", "pencil", "Pen", Tool.Pen)
+                tool_btn(mut v, c, s, "rect", "rectangle", "Rectangle", Tool.Rect)
+                tool_btn(mut v, c, s, "oval", "oval", "Oval", Tool.Oval)
+                tool_btn(mut v, c, s, "arrow", "arrow.up.right", "Arrow", Tool.Arrow)
+                tool_btn(mut v, c, s, "text", "textformat", "Text", Tool.Text)
+                ink_row(mut v, c, s)
             } else {
                 zoom_btn(mut v, c, "crop", "crop", "Crop", Msg.Crop)
+                zoom_btn(mut v, c, "markup", "pencil.tip.crop.circle", "Markup", Msg.Mark)
             }
         }
         zoom_btn(mut v, c, "out", "minus.magnifyingglass", "Zoom out", Msg.Zoom { by: 0.8 })
@@ -192,6 +208,53 @@ priv fn picture_zoom(s: App, mut v: ui.View<Msg>, c: Ink) {
         zoom_btn(mut v, c, "fit", "arrow.down.right.and.arrow.up.left", "Fit", Msg.Zoom { by: 0.0 })
         zoom_btn(mut v, c, "actual", "1.magnifyingglass", "Actual size", Msg.Actual)
         zoom_btn(mut v, c, "rotate", "rotate.right", "Rotate", Msg.Rotate)
+    }
+}
+
+priv fn ink_rgb(ink: u8) -> u32 {
+    match ink {
+        1u8 => 0xFFB54A
+        2u8 => 0xF5D76E
+        3u8 => 0x3DDC84
+        4u8 => 0x4C8DFF
+        5u8 => 0xFFFFFF
+        6u8 => 0x1A1A1C
+        _ => 0xE23D3D
+    }
+}
+
+priv fn ink_name(ink: u8) -> str {
+    match ink {
+        1u8 => "Orange"
+        2u8 => "Yellow"
+        3u8 => "Green"
+        4u8 => "Blue"
+        5u8 => "White"
+        6u8 => "Black"
+        _ => "Red"
+    }
+}
+
+priv fn tool_btn(mut v: ui.View<Msg>, c: Ink, s: App, key: str, symbol: str, label: str, tool: Tool) {
+    let on = s.tool == tool
+    v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center
+        style: v.style(ui.Style { bg: .Some(if on { c.line } else { c.raised }), hover_bg: .Some(c.line), border: .Some(if on { c.accent } else { c.line }), border_w: 1.0, radius: 8.0, squircle: true }) }) { v =>
+        v.on_click(Msg.MarkTool { tool })
+        v.describe(0u8, label)
+        v.system_symbol("i", symbol, 16.0, 13.0, 5u8, ui.IconTint.Color { color: if on { c.accent } else { c.text } })
+    }
+}
+
+priv fn ink_row(mut v: ui.View<Msg>, c: Ink, s: App) {
+    v.row("inks", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0 }) { v =>
+        for i in 0..7u8 {
+            let on = s.ink == i
+            v.row_ix(i.to_u64(), ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center
+                style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ink_rgb(i), 1.0)), border: .Some(if on { c.accent } else { c.line }), border_w: if on { 2.0 } else { 1.0 }, radius: 8.0 }) }) { v =>
+                v.on_click(Msg.MarkInk { ink: i })
+                v.describe(0u8, ink_name(i))
+            }
+        }
     }
 }
 
@@ -268,6 +331,7 @@ priv fn bar(s: App, mut v: ui.View<Msg>, c: Ink) {
 
 /// Puts typing back in the search box. Never during a press: moving focus then cancels the click.
 pub fn keep_typing(mut w: ui.Scene<Msg>, mut app: App) {
+    if app.inking { return }
     if w.focused() == search_box() || !w.pressed().is_none() || w.is_dragging() { return }
     w.input(mut app, ui.Input.Focus { id: search_box() })
 }
@@ -440,14 +504,19 @@ priv fn fact(mut v: ui.View<Msg>, c: Ink, label: str, value: str) {
     }
 }
 
-/// True when a picture is larger than the window and is not being compared or cropped.
+/// True when a picture is larger than the window and is not being compared, cropped, or marked up.
 priv fn picture_can_pan(s: App) -> bool {
-    s.kind is .Picture && s.other == "" && !s.cropping && (s.wide > s.body_w() || s.limit() > 0.0)
+    s.kind is .Picture && s.other == "" && !s.cropping && !s.marking && (s.wide > s.body_w() || s.limit() > 0.0)
 }
 
 /// True when a picture can take a crop drag.
 priv fn picture_can_crop(s: App) -> bool {
     s.kind is .Picture && s.other == "" && s.cropping && s.shots.len() > 0
+}
+
+/// True when a picture can take a markup drag.
+priv fn picture_can_mark(s: App) -> bool {
+    s.kind is .Picture && s.other == "" && s.marking && !s.cropping && s.shots.len() > 0
 }
 
 priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
@@ -471,10 +540,12 @@ priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
                         v.rect("hit", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xFFA51F, if s.other == "" { 0.42 } else { 0.2 })), radius: 2.0 }) })
                     }
                 }
+                if s.kind is .Picture && s.other == "" { paint_marks(s, mut v, shot) }
             }
             if s.other != "" { newer(s, mut v, c, shot) }
         }
         if picture_can_crop(s) { crop_box(s, mut v, c) }
+        if picture_can_mark(s) { mark_box(s, mut v) }
         if picture_can_pan(s) {
             v.rect("pan", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
             v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
@@ -485,6 +556,134 @@ priv fn shots(s: App, mut v: ui.View<Msg>, c: Ink) {
         }
         if s.other != "" { wipe(s, mut v, c) }
     }
+}
+
+/// Maps a full-picture fraction onto the laid-out shot, after crop.
+priv fn shot_pt(s: App, shot: Shot, x: f32, y: f32) -> (f32, f32) {
+    if s.crop_laid() && s.crop_w > 0.0 && s.crop_h > 0.0 {
+        ((x - s.crop_x) / s.crop_w * shot.w, (y - s.crop_y) / s.crop_h * shot.h)
+    } else {
+        (x * shot.w, y * shot.h)
+    }
+}
+
+priv fn stroke_of(ink: u8) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.from_rgb(ink_rgb(ink), 1.0), caps: ui.CAP_ROUND }
+}
+
+priv fn paint_pen(s: App, shot: Shot, m: Mark, mut c: ui.canvas.Ctx) {
+    if m.pts.len() < 2 { return }
+    let st = stroke_of(m.ink)
+    let (px, py) = shot_pt(s, shot, m.pts[0].x, m.pts[0].y)
+    let prev = ui.canvas.Pt.new(px, py)
+    for i in 1..m.pts.len() {
+        let (nx, ny) = shot_pt(s, shot, m.pts[i].x, m.pts[i].y)
+        let at = ui.canvas.Pt.new(nx, ny)
+        ui.canvas.Ctx.line(mut c, prev, at, st)
+        prev = at
+    }
+}
+
+priv fn paint_rect(s: App, shot: Shot, m: Mark, mut c: ui.canvas.Ctx) {
+    let (x0, y0) = shot_pt(s, shot, m.x0, m.y0)
+    let (x1, y1) = shot_pt(s, shot, m.x1, m.y1)
+    let st = stroke_of(m.ink)
+    let a = ui.canvas.Pt.new(x0, y0)
+    let b = ui.canvas.Pt.new(x1, y0)
+    let d = ui.canvas.Pt.new(x1, y1)
+    let e = ui.canvas.Pt.new(x0, y1)
+    ui.canvas.Ctx.line(mut c, a, b, st)
+    ui.canvas.Ctx.line(mut c, b, d, st)
+    ui.canvas.Ctx.line(mut c, d, e, st)
+    ui.canvas.Ctx.line(mut c, e, a, st)
+}
+
+priv fn paint_oval(s: App, shot: Shot, m: Mark, mut c: ui.canvas.Ctx) {
+    let (x0, y0) = shot_pt(s, shot, m.x0, m.y0)
+    let (x1, y1) = shot_pt(s, shot, m.x1, m.y1)
+    let cx = (x0 + x1) * 0.5
+    let cy = (y0 + y1) * 0.5
+    let rx = (x1 - x0).abs() * 0.5
+    let ry = (y1 - y0).abs() * 0.5
+    if rx < 0.5 || ry < 0.5 { return }
+    let k = 0.5522848
+    let st = stroke_of(m.ink)
+    ui.canvas.Ctx.cubic_bezier(mut c, ui.canvas.Pt.new(cx + rx, cy), ui.canvas.Pt.new(cx + rx, cy + ry * k), ui.canvas.Pt.new(cx + rx * k, cy + ry), ui.canvas.Pt.new(cx, cy + ry), st)
+    ui.canvas.Ctx.cubic_bezier(mut c, ui.canvas.Pt.new(cx, cy + ry), ui.canvas.Pt.new(cx - rx * k, cy + ry), ui.canvas.Pt.new(cx - rx, cy + ry * k), ui.canvas.Pt.new(cx - rx, cy), st)
+    ui.canvas.Ctx.cubic_bezier(mut c, ui.canvas.Pt.new(cx - rx, cy), ui.canvas.Pt.new(cx - rx, cy - ry * k), ui.canvas.Pt.new(cx - rx * k, cy - ry), ui.canvas.Pt.new(cx, cy - ry), st)
+    ui.canvas.Ctx.cubic_bezier(mut c, ui.canvas.Pt.new(cx, cy - ry), ui.canvas.Pt.new(cx + rx * k, cy - ry), ui.canvas.Pt.new(cx + rx, cy - ry * k), ui.canvas.Pt.new(cx + rx, cy), st)
+}
+
+priv fn paint_arrow(s: App, shot: Shot, m: Mark, mut c: ui.canvas.Ctx) {
+    let (x0, y0) = shot_pt(s, shot, m.x0, m.y0)
+    let (x1, y1) = shot_pt(s, shot, m.x1, m.y1)
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 1.0 { return }
+    let ux = dx / len
+    let uy = dy / len
+    let head = std.num.min(14.0, len * 0.35)
+    let bx = x1 - ux * head
+    let by = y1 - uy * head
+    let st = stroke_of(m.ink)
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(bx, by), st)
+    let ink = ui.Color.from_rgb(ink_rgb(m.ink), 1.0)
+    ui.canvas.Ctx.tri_solid(mut c, ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(bx + uy * head * 0.45, by - ux * head * 0.45), ui.canvas.Pt.new(bx - uy * head * 0.45, by + ux * head * 0.45), ink, 0u32)
+}
+
+priv fn paint_shape(s: App, shot: Shot, m: Mark, mut c: ui.canvas.Ctx) {
+    match m.tool {
+        .Pen => paint_pen(s, shot, m, mut c)
+        .Rect => paint_rect(s, shot, m, mut c)
+        .Oval => paint_oval(s, shot, m, mut c)
+        .Arrow => paint_arrow(s, shot, m, mut c)
+        .Text => {}
+    }
+}
+
+priv fn paint_label(s: App, mut v: ui.View<Msg>, shot: Shot, m: Mark, key: str) {
+    if m.tool is .Text && m.text != "" {
+        let (x, y) = shot_pt(s, shot, m.x0, m.y0)
+        let size = std.num.max(12.0, 16.0 * shot.w / std.num.max(s.laid_w(), 1.0))
+        place(mut v, key, x, y, std.num.max(shot.w - x, 8.0), size * 1.4) { v =>
+            v.text("t", m.text, v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_SEMIBOLD), color: .Some(ui.Color.from_rgb(ink_rgb(m.ink), 1.0)) }))
+        }
+    }
+}
+
+priv fn paint_marks(s: App, mut v: ui.View<Msg>, shot: Shot) {
+    for i in 0..s.marks.len() {
+        let m = s.marks[i]
+        if m.tool is .Text { paint_label(s, mut v, shot, m, "tx$i") }
+        else {
+            v.canvas("mk$i", ui.Size { w: shot.w, h: shot.h }, |mut c, _| { paint_shape(s, shot, m, mut c) })
+        }
+    }
+    if s.drawing {
+        v.canvas("draft", ui.Size { w: shot.w, h: shot.h }, |mut c, _| { paint_shape(s, shot, s.draft, mut c) })
+    }
+    if s.inking { paint_label(s, mut v, shot, s.draft, "ink") }
+}
+
+/// Markup drag surface. Typing a text mark is handled on the same surface.
+priv fn mark_box(s: App, mut v: ui.View<Msg>) {
+    v.rect("mark", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+        if e.kind is .Start { .Some(Msg.MarkFrom { x: e.x, y: e.y }) }
+        else if e.kind is .Move { .Some(Msg.MarkTo { x: e.x, y: e.y }) }
+        else if e.kind is .End { .Some(Msg.MarkEnd) }
+        else { .None }
+    })
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind {
+            .Text { text } => if s.inking { .Send(Msg.MarkType { text: "${s.draft.text}$text" }) } else { .Pass }
+            .Key { key: .Backspace, .. } => if s.inking { .Send(Msg.MarkBack) } else { .Pass }
+            .Key { key: .Enter, .. } => if s.inking { .Send(Msg.MarkCommit) } else { .Pass }
+            .Key { key: .Escape, .. } => if s.inking { .Send(Msg.MarkDrop) } else { .Pass }
+            _ => .Pass
+        }
+    })
 }
 
 /// Crop drag surface and the draft rectangle. The drag target sits above the draft so a later drag still lands.
